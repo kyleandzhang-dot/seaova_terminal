@@ -5,11 +5,11 @@ abstract final class AdminPalette {
   static const canvas = Color(0xfffafafa); 
   static const surface = Color(0xffffffff); 
   
-  // 核心主色改为极渊黑，提供最高级的对比度
-  static const primary = Color(0xff171717); 
+  // 核心主色：深海军蓝灰，保持稳重但避免纯黑的生硬感
+  static const primary = Color(0xff0f172a);
   
   // 墨色阶梯去彩色化，纯粹的灰度
-  static const ink = Color(0xff171717); 
+  static const ink = Color(0xff0f172a);
   static const inkSoft = Color(0xff525252);
   static const muted = Color(0xff737373); 
   static const subtle = Color(0xffa3a3a3);
@@ -193,3 +193,93 @@ class UploadAsset {
 class ApiException implements Exception { const ApiException(this.message); final String message; @override String toString() => message; }
 class RootGate extends StatefulWidget { const RootGate({super.key, required this.session}); final AdminSession session; @override State<RootGate> createState() => _RootGateState(); }
 class _RootGateState extends State<RootGate> { @override void initState() { super.initState(); widget.session.addListener(_refresh); } @override void dispose() { widget.session.removeListener(_refresh); super.dispose(); } void _refresh() => setState(() {}); @override Widget build(BuildContext context) => widget.session.signedIn ? AdminShell(session: widget.session) : LoginPage(session: widget.session); }
+
+/// 表单页统一使用的键盘安全底部操作栏。
+///
+/// iOS 的数字/小数键盘通常没有“完成”键；键盘弹起时，这里会同时显示
+/// “收起键盘”和主操作按钮，并把整块操作栏移动到键盘上方。
+class KeyboardSafeActionBar extends StatelessWidget {
+  const KeyboardSafeActionBar({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final keyboardHeight = MediaQuery.viewInsetsOf(context).bottom;
+    final keyboardVisible = keyboardHeight > 0;
+
+    return AnimatedPadding(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      padding: EdgeInsets.only(bottom: keyboardHeight),
+      child: Material(
+        color: AdminPalette.surface,
+        elevation: 0,
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            border: Border(top: BorderSide(color: AdminPalette.line)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (keyboardVisible)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: () => FocusManager.instance.primaryFocus?.unfocus(),
+                        icon: const Icon(Icons.keyboard_hide_rounded, size: 18),
+                        label: const Text('完成输入'),
+                      ),
+                    ),
+                  child,
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 两列表单在窄屏上自动改成单列，避免价格、库存等输入框被挤得过窄。
+class ResponsiveFieldPair extends StatelessWidget {
+  const ResponsiveFieldPair({
+    super.key,
+    required this.first,
+    required this.second,
+    this.breakpoint = 430,
+    this.gap = 12,
+  });
+
+  final Widget first;
+  final Widget second;
+  final double breakpoint;
+  final double gap;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < breakpoint) {
+            return Column(children: [first, SizedBox(height: gap), second]);
+          }
+          return Row(children: [
+            Expanded(child: first),
+            SizedBox(width: gap),
+            Expanded(child: second),
+          ]);
+        },
+      );
+}
+
+EdgeInsets mobileFormScrollPadding(BuildContext context) => EdgeInsets.fromLTRB(
+      20,
+      20,
+      20,
+      MediaQuery.viewInsetsOf(context).bottom + 120,
+    );

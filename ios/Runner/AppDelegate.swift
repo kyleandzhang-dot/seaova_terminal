@@ -3,7 +3,6 @@ import UIKit
 import UserNotifications
 import AudioToolbox
 import AVFoundation
-import Security
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
@@ -140,14 +139,9 @@ import Security
   }
 
   private func apnsEnvironment() -> String {
-    if let task = SecTaskCreateFromSelf(nil),
-       let environment = SecTaskCopyValueForEntitlement(
-         task,
-         "aps-environment" as CFString,
-         nil
-       ) as? String {
-      return environment == "production" ? "production" : "sandbox"
-    }
+    // Xcode 26 / iOS 26 SDK 不再对 Swift 暴露 SecTaskCreateFromSelf /
+    // SecTaskCopyValueForEntitlement 这两个私有 API,改为直接用编译配置判断,
+    // 更稳定也不依赖未公开接口。
 #if DEBUG
     return "sandbox"
 #else

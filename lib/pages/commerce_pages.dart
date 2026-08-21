@@ -554,7 +554,7 @@ class _ProductsPageState extends State<ProductsPage> {
     return Scaffold(
       appBar: AppBar(title: const Text('商品管理')),
       floatingActionButton: FloatingActionButton.extended(onPressed: () async { final changed = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => ProductEditorPage(session: widget.session))); if (changed == true) _load(); }, label: const Text('发布商品')),
-      body: RefreshIndicator(onRefresh: _load, child: CustomScrollView(physics: const AlwaysScrollableScrollPhysics(), slivers: [
+      body: RefreshIndicator(onRefresh: _load, child: CustomScrollView(keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, physics: const AlwaysScrollableScrollPhysics(), slivers: [
         SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.fromLTRB(24, 8, 24, 16), child: TextField(controller: search, decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded), hintText: '搜索商品名称')))),
         SliverToBoxAdapter(child: SizedBox(height: 52, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4), children: [
           StatusChip(text: '全部', selected: type.isEmpty, onTap: () => setState(() => type = '')),
@@ -778,34 +778,37 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
 
   @override
   Widget build(BuildContext context) {
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(title: Text(widget.product == null ? '发布商品' : '编辑商品')),
-      // 减法：只有内容发生了更改，才渲染底部的保存按钮
-      bottomNavigationBar: _hasChanges 
-          ? BottomActionBar(child: FilledButton(onPressed: busy || loading ? null : _save, child: Text(busy ? '保存中…' : '保存商品')))
+      // 内容改变后显示保存按钮；键盘弹起时操作栏始终停在键盘上方。
+      bottomNavigationBar: _hasChanges || keyboardVisible
+          ? KeyboardSafeActionBar(child: FilledButton(onPressed: busy || loading || !_hasChanges ? null : _save, child: Text(busy ? '保存中…' : _hasChanges ? '保存商品' : '暂无修改')))
           : const SizedBox.shrink(),
-      body: loading ? const Center(child: CircularProgressIndicator()) : Form(key: formKey, child: ListView(padding: const EdgeInsets.fromLTRB(24, 8, 24, 40), children: [
+      body: loading ? const Center(child: CircularProgressIndicator()) : Form(key: formKey, child: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(18, 8, 18, 140),
+        children: [
         const SectionTitle('基本信息'), const SizedBox(height: 14),
         SoftSection(child: Column(children: [
-          TextFormField(controller: name, decoration: const InputDecoration(labelText: '商品名称'), validator: requiredText),
+          TextFormField(controller: name, textInputAction: TextInputAction.next, scrollPadding: mobileFormScrollPadding(context), decoration: const InputDecoration(labelText: '商品名称'), validator: requiredText),
           const SizedBox(height: 16),
-          Row(children: [
-            Expanded(child: DropdownButtonFormField<int>(value: categoryId, isExpanded: true, decoration: const InputDecoration(labelText: '二级分类'), items: categories.map((e) => DropdownMenuItem(value: intValue(e['id']), child: Text('${e['name']}', overflow: TextOverflow.ellipsis))).toList(), onChanged: (v) { setState(() => categoryId = v); _markChanged(); })), 
-            const SizedBox(width: 14), 
-            Expanded(child: DropdownButtonFormField<int>(value: siteId, isExpanded: true, decoration: const InputDecoration(labelText: '提货站点'), items: sites.map((e) => DropdownMenuItem(value: intValue(e['id']), child: Text('${e['name']}', overflow: TextOverflow.ellipsis))).toList(), onChanged: (v) { setState(() => siteId = v); _markChanged(); }))
-          ]),
+          ResponsiveFieldPair(
+            first: DropdownButtonFormField<int>(value: categoryId, isExpanded: true, decoration: const InputDecoration(labelText: '二级分类'), items: categories.map((e) => DropdownMenuItem(value: intValue(e['id']), child: Text('${e['name']}', overflow: TextOverflow.ellipsis))).toList(), onChanged: (v) { setState(() => categoryId = v); _markChanged(); }),
+            second: DropdownButtonFormField<int>(value: siteId, isExpanded: true, decoration: const InputDecoration(labelText: '提货站点'), items: sites.map((e) => DropdownMenuItem(value: intValue(e['id']), child: Text('${e['name']}', overflow: TextOverflow.ellipsis))).toList(), onChanged: (v) { setState(() => siteId = v); _markChanged(); }),
+          ),
           const SizedBox(height: 16),
-          Row(children: [
-            Expanded(child: DropdownButtonFormField<String>(value: productType, decoration: const InputDecoration(labelText: '储存类型'), items: productTypes.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value))).toList(), onChanged: (v) { setState(() => productType = v!); _markChanged(); })), 
-            const SizedBox(width: 14), 
-            Expanded(child: DropdownButtonFormField<String>(value: status, decoration: const InputDecoration(labelText: '状态'), items: const [DropdownMenuItem(value: 'on', child: Text('上架')), DropdownMenuItem(value: 'off', child: Text('下架'))], onChanged: (v) { setState(() => status = v!); _markChanged(); }))
-          ]),
+          ResponsiveFieldPair(
+            first: DropdownButtonFormField<String>(value: productType, isExpanded: true, decoration: const InputDecoration(labelText: '储存类型'), items: productTypes.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value, overflow: TextOverflow.ellipsis))).toList(), onChanged: (v) { setState(() => productType = v!); _markChanged(); }),
+            second: DropdownButtonFormField<String>(value: status, isExpanded: true, decoration: const InputDecoration(labelText: '状态'), items: const [DropdownMenuItem(value: 'on', child: Text('上架')), DropdownMenuItem(value: 'off', child: Text('下架'))], onChanged: (v) { setState(() => status = v!); _markChanged(); }),
+          ),
           const SizedBox(height: 16),
-          TextFormField(controller: origin, decoration: const InputDecoration(labelText: '产地'), validator: requiredText),
+          TextFormField(controller: origin, textInputAction: TextInputAction.next, scrollPadding: mobileFormScrollPadding(context), decoration: const InputDecoration(labelText: '产地'), validator: requiredText),
           const SizedBox(height: 16),
-          TextField(controller: description, minLines: 4, maxLines: 8, decoration: const InputDecoration(labelText: '商品描述')),
+          TextField(controller: description, minLines: 4, maxLines: 8, textInputAction: TextInputAction.newline, scrollPadding: mobileFormScrollPadding(context), decoration: const InputDecoration(labelText: '商品描述')),
           const SizedBox(height: 16),
-          TextField(controller: sales, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '销量')),
+          TextField(controller: sales, keyboardType: TextInputType.number, textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '销量')),
         ])),
         const SizedBox(height: 30),
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const SectionTitle('商品图片'), Text('16:9 · ${images.length + pendingImages.length} / 10', style: const TextStyle(color: AdminPalette.muted, fontSize: 12))]),
@@ -859,14 +862,14 @@ class SkuEditor extends StatelessWidget {
   final VoidCallback onUpdate;
 
   @override
-  Widget build(BuildContext context) => Card(child: Padding(padding: const EdgeInsets.all(20), child: Column(children: [
+  Widget build(BuildContext context) => Card(child: Padding(padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 430 ? 16 : 20), child: Column(children: [
     Row(children: [Expanded(child: Text('规格 ${index + 1}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15))), if (canDelete) IconButton(onPressed: onDelete, visualDensity: VisualDensity.compact, icon: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error))]),
     const SizedBox(height: 8),
-    TextFormField(initialValue: '${sku['name'] ?? ''}', decoration: const InputDecoration(labelText: '规格名，例如 500g'), onChanged: (v) { sku['name'] = v; onUpdate(); }, validator: requiredText),
+    TextFormField(initialValue: '${sku['name'] ?? ''}', textInputAction: TextInputAction.next, scrollPadding: mobileFormScrollPadding(context), decoration: const InputDecoration(labelText: '规格名，例如 500g'), onChanged: (v) { sku['name'] = v; onUpdate(); }, validator: requiredText),
     const SizedBox(height: 14),
-    Row(children: [Expanded(child: NumberField(label: '零售价', value: sku['price'], onChanged: (v) { sku['price'] = v; onUpdate(); })), const SizedBox(width: 12), Expanded(child: NumberField(label: '批发价', value: sku['wholesale_price'], onChanged: (v) { sku['wholesale_price'] = v; onUpdate(); }))]),
+    ResponsiveFieldPair(first: NumberField(label: '零售价', value: sku['price'], onChanged: (v) { sku['price'] = v; onUpdate(); }), second: NumberField(label: '批发价', value: sku['wholesale_price'], onChanged: (v) { sku['wholesale_price'] = v; onUpdate(); })),
     const SizedBox(height: 14),
-    Row(children: [Expanded(child: NumberField(label: '原价成本', value: sku['original_price'], onChanged: (v) { sku['original_price'] = v; onUpdate(); })), const SizedBox(width: 12), Expanded(child: NumberField(label: '库存', value: sku['stock'], decimal: false, onChanged: (v) { sku['stock'] = v; onUpdate(); }))]),
+    ResponsiveFieldPair(first: NumberField(label: '原价成本', value: sku['original_price'], onChanged: (v) { sku['original_price'] = v; onUpdate(); }), second: NumberField(label: '库存', value: sku['stock'], decimal: false, onChanged: (v) { sku['stock'] = v; onUpdate(); })),
   ])));
 }
 
@@ -877,5 +880,13 @@ class NumberField extends StatelessWidget {
   final ValueChanged<String> onChanged;
   final bool decimal;
   @override
-  Widget build(BuildContext context) => TextFormField(initialValue: '$value', keyboardType: TextInputType.numberWithOptions(decimal: decimal), decoration: InputDecoration(labelText: label, prefixText: label == '库存' ? null : 'S\$ '), onChanged: onChanged);
+  Widget build(BuildContext context) => TextFormField(
+    initialValue: '$value',
+    keyboardType: TextInputType.numberWithOptions(decimal: decimal),
+    textInputAction: TextInputAction.done,
+    scrollPadding: mobileFormScrollPadding(context),
+    onFieldSubmitted: (_) => FocusScope.of(context).unfocus(),
+    decoration: InputDecoration(labelText: label, prefixText: label == '库存' ? null : 'S\$ '),
+    onChanged: onChanged,
+  );
 }

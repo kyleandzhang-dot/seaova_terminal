@@ -55,6 +55,7 @@ class _LoginPageState extends State<LoginPage> {
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) => SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
             child: ConstrainedBox(
               constraints: BoxConstraints(minHeight: constraints.maxHeight - 64),
@@ -999,7 +1000,9 @@ class _AdminShellState extends State<AdminShell>
     );
   }
 
-  Widget _buildChat(bool desktop) => Column(children: [
+  Widget _buildChat(bool desktop) {
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
+    return Column(children: [
     _ConsoleSummary(
       loading: summaryLoading,
       orders: todayOrders,
@@ -1016,6 +1019,7 @@ class _AdminShellState extends State<AdminShell>
     Expanded(
       child: ListView.builder(
         controller: scroll,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
         itemCount: messages.length + (sending ? 1 : 0),
         itemBuilder: (context, index) {
@@ -1027,7 +1031,7 @@ class _AdminShellState extends State<AdminShell>
         },
       ),
     ),
-    if (!desktop) _PortalStrip(onOpen: _openPortal),
+    if (!desktop && !keyboardVisible) _PortalStrip(onOpen: _openPortal),
     SafeArea(
       top: false,
       child: Padding(
@@ -1048,6 +1052,7 @@ class _AdminShellState extends State<AdminShell>
                   minLines: 1,
                   maxLines: 6,
                   textInputAction: TextInputAction.newline,
+                  scrollPadding: mobileFormScrollPadding(context),
                   style: const TextStyle(fontSize: 15, height: 1.4),
                   decoration: const InputDecoration(
                     hintText: '问订单、营收、商品或用户…',
@@ -1082,7 +1087,8 @@ class _AdminShellState extends State<AdminShell>
         ),
       ),
     ),
-  ]);
+    ]);
+  }
 }
 
 class _ChatToolbar extends StatelessWidget {
@@ -1093,39 +1099,44 @@ class _ChatToolbar extends StatelessWidget {
   final VoidCallback onNewTopic;
 
   @override
-  Widget build(BuildContext context) => Container(
-    height: 44,
-    padding: const EdgeInsets.symmetric(horizontal: 20),
-    decoration: const BoxDecoration(
-      color: AdminPalette.surface,
-      border: Border(bottom: BorderSide(color: AdminPalette.line)),
-    ),
-    child: Row(children: [
-      const Text('有什么问题都可以问我', style: TextStyle(fontSize: 11.5, color: AdminPalette.muted)),
-      const Spacer(),
-      TextButton.icon(
-        onPressed: alertsEnabled ? null : onEnableAlerts,
-        style: TextButton.styleFrom(
-          minimumSize: Size.zero,
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final compact = constraints.maxWidth < 390;
+      return Container(
+        height: 44,
+        padding: EdgeInsets.symmetric(horizontal: compact ? 12 : 20),
+        decoration: const BoxDecoration(
+          color: AdminPalette.surface,
+          border: Border(bottom: BorderSide(color: AdminPalette.line)),
         ),
-        icon: Icon(alertsEnabled ? Icons.notifications_active_outlined : Icons.notifications_none_rounded, size: 15),
-        label: Text(alertsEnabled ? '提醒已开启' : '开启提醒', style: const TextStyle(fontSize: 11.5)),
-      ),
-      const SizedBox(width: 4),
-      TextButton.icon(
-        onPressed: sending ? null : onNewTopic,
-        style: TextButton.styleFrom(
-          minimumSize: Size.zero,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7), side: const BorderSide(color: AdminPalette.line)),
-        ),
-        icon: const Icon(Icons.add_rounded, size: 15),
-        label: const Text('新话题', style: TextStyle(fontSize: 11.5)),
-      ),
-    ]),
+        child: Row(children: [
+          if (!compact) const Text('有什么问题都可以问我', style: TextStyle(fontSize: 11.5, color: AdminPalette.muted)),
+          if (!compact) const Spacer(),
+          TextButton.icon(
+            onPressed: alertsEnabled ? null : onEnableAlerts,
+            style: TextButton.styleFrom(
+              minimumSize: Size.zero,
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            icon: Icon(alertsEnabled ? Icons.notifications_active_outlined : Icons.notifications_none_rounded, size: 15),
+            label: Text(alertsEnabled ? '提醒已开启' : '开启提醒', style: const TextStyle(fontSize: 11.5)),
+          ),
+          const Spacer(),
+          TextButton.icon(
+            onPressed: sending ? null : onNewTopic,
+            style: TextButton.styleFrom(
+              minimumSize: Size.zero,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7), side: const BorderSide(color: AdminPalette.line)),
+            ),
+            icon: const Icon(Icons.add_rounded, size: 15),
+            label: const Text('新话题', style: TextStyle(fontSize: 11.5)),
+          ),
+        ]),
+      );
+    },
   );
 }
 
@@ -1140,42 +1151,57 @@ class _ConsoleSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final placeholder = loading ? '—' : null;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-      decoration: const BoxDecoration(color: AdminPalette.surface, border: Border(bottom: BorderSide(color: AdminPalette.line))),
-      child: Row(children: [
-        _TinyMetric(label: '今日订单', value: placeholder ?? '$orders'),
-        const SizedBox(width: 18),
-        Container(width: 1, height: 28, color: AdminPalette.line),
-        const SizedBox(width: 18),
-        _TinyMetric(label: '今日收款', value: placeholder ?? money(revenue)),
-        const Spacer(),
-        Material(
-          color: actionNeeded > 0 ? const Color(0xffc62828) : AdminPalette.lineSoft,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
-            side: BorderSide(color: actionNeeded > 0 ? const Color(0xffc62828) : AdminPalette.line),
-          ),
-          child: InkWell(
-            onTap: onPendingTap,
-            borderRadius: BorderRadius.circular(8),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Icon(actionNeeded > 0 ? Icons.priority_high_rounded : Icons.task_alt_rounded, size: 15, color: actionNeeded > 0 ? Colors.white : AdminPalette.muted),
-                const SizedBox(width: 6),
-                Text('待处理订单', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
-                const SizedBox(width: 6),
-                Text(placeholder ?? '$actionNeeded', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
-                const SizedBox(width: 3),
-                Icon(Icons.chevron_right_rounded, size: 16, color: actionNeeded > 0 ? Colors.white70 : AdminPalette.subtle),
-              ]),
-            ),
-          ),
+    final pendingButton = Material(
+      color: actionNeeded > 0 ? const Color(0xffc62828) : AdminPalette.lineSoft,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: actionNeeded > 0 ? const Color(0xffc62828) : AdminPalette.line),
+      ),
+      child: InkWell(
+        onTap: onPendingTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(actionNeeded > 0 ? Icons.priority_high_rounded : Icons.task_alt_rounded, size: 15, color: actionNeeded > 0 ? Colors.white : AdminPalette.muted),
+            const SizedBox(width: 6),
+            Text('待处理订单', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
+            const SizedBox(width: 6),
+            Text(placeholder ?? '$actionNeeded', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
+            const SizedBox(width: 3),
+            Icon(Icons.chevron_right_rounded, size: 16, color: actionNeeded > 0 ? Colors.white70 : AdminPalette.subtle),
+          ]),
         ),
-      ]),
+      ),
     );
+
+    return LayoutBuilder(builder: (context, constraints) {
+      final compact = constraints.maxWidth < 390;
+      return Container(
+        width: double.infinity,
+        padding: EdgeInsets.symmetric(horizontal: compact ? 14 : 18, vertical: 10),
+        decoration: const BoxDecoration(color: AdminPalette.surface, border: Border(bottom: BorderSide(color: AdminPalette.line))),
+        child: compact
+            ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(children: [
+                  Expanded(child: _TinyMetric(label: '今日订单', value: placeholder ?? '$orders')),
+                  const SizedBox(width: 16),
+                  Expanded(child: _TinyMetric(label: '今日收款', value: placeholder ?? money(revenue))),
+                ]),
+                const SizedBox(height: 8),
+                pendingButton,
+              ])
+            : Row(children: [
+                _TinyMetric(label: '今日订单', value: placeholder ?? '$orders'),
+                const SizedBox(width: 18),
+                Container(width: 1, height: 28, color: AdminPalette.line),
+                const SizedBox(width: 18),
+                _TinyMetric(label: '今日收款', value: placeholder ?? money(revenue)),
+                const Spacer(),
+                pendingButton,
+              ]),
+      );
+    });
   }
 }
 

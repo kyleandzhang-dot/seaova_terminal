@@ -22,15 +22,16 @@ class MorePage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('更多')),
       body: LayoutBuilder(builder: (context, constraints) {
+        final compactPhone = constraints.maxWidth < 430;
         final columns = constraints.maxWidth >= 980 ? 4 : constraints.maxWidth >= 620 ? 3 : 2;
         return GridView.builder(
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 48), 
+          padding: EdgeInsets.fromLTRB(compactPhone ? 16 : 24, 16, compactPhone ? 16 : 24, 48),
           itemCount: items.length,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
-            mainAxisSpacing: 16, 
-            crossAxisSpacing: 16, 
-            childAspectRatio: columns >= 3 ? 1.55 : 1.18,
+            mainAxisSpacing: compactPhone ? 12 : 16,
+            crossAxisSpacing: compactPhone ? 12 : 16,
+            childAspectRatio: compactPhone ? 1 : columns >= 3 ? 1.55 : 1.18,
           ),
           itemBuilder: (context, index) {
             final item = items[index];
@@ -41,7 +42,7 @@ class MorePage extends StatelessWidget {
                 borderRadius: BorderRadius.circular(14), 
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => item.page())),
                 child: Padding(
-                  padding: const EdgeInsets.all(20), 
+                  padding: EdgeInsets.all(compactPhone ? 14 : 20),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Container(
                       width: 42,
@@ -88,7 +89,7 @@ class _UsersPageState extends State<UsersPage> {
 
   Future<void> _editRemark(Map<String, dynamic> user) async {
     final controller = TextEditingController(text: '${user['admin_remark'] ?? ''}');
-    final value = await showDialog<String>(context: context, builder: (context) => AlertDialog(title: Text('用户备注 · ${user['email']}'), content: SizedBox(width: 460, child: TextField(controller: controller, autofocus: true, minLines: 3, maxLines: 6, decoration: const InputDecoration(hintText: '例如：VIP 客户，长期合作'))), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')), FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()), child: const Text('保存'))]));
+    final value = await showDialog<String>(context: context, builder: (context) => AlertDialog(scrollable: true, insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24), title: Text('用户备注 · ${user['email']}'), content: SizedBox(width: 460, child: TextField(controller: controller, autofocus: true, minLines: 3, maxLines: 6, scrollPadding: mobileFormScrollPadding(context), decoration: const InputDecoration(hintText: '例如：VIP 客户，长期合作'))), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')), FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()), child: const Text('保存'))]));
     controller.dispose(); if (value == null) return;
     try { await widget.session.api.request('PUT', '/api/auth/admin/users/${user['id']}/remark', body: {'remark': value}); await _load(); } catch (e) { if (mounted) showMessage(context, e.toString(), error: true); }
   }
@@ -98,9 +99,11 @@ class _UsersPageState extends State<UsersPage> {
     final note = TextEditingController(text: '管理员后台调整');
     DateTime? expiry = DateTime.tryParse('${user['vip_expires_at'] ?? ''}')?.toLocal();
     final value = await showDialog<Map<String, dynamic>>(context: context, builder: (context) => StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text('积分与会员 · ${user['email']}'),
       content: SingleChildScrollView(child: SizedBox(width: 480, child: Column(mainAxisSize: MainAxisSize.min, children: [
-        TextField(controller: points, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '当前积分')), const SizedBox(height: 12), TextField(controller: note, decoration: const InputDecoration(labelText: '积分调整原因')), const SizedBox(height: 12),
+        TextField(controller: points, keyboardType: TextInputType.number, textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '当前积分')), const SizedBox(height: 12), TextField(controller: note, scrollPadding: mobileFormScrollPadding(context), decoration: const InputDecoration(labelText: '积分调整原因')), const SizedBox(height: 12),
         OutlinedButton.icon(onPressed: () async { final date = await showDatePicker(context: context, initialDate: expiry ?? DateTime.now().add(const Duration(days: 30)), firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650))); if (date != null) setDialogState(() => expiry = DateTime(date.year, date.month, date.day, 23, 59, 59)); }, icon: const Icon(Icons.workspace_premium_outlined), label: Text(expiry == null ? '设置会员到期日' : '会员至 ${formatDate(expiry!.toIso8601String())}')),
         if (expiry != null) Align(alignment: Alignment.centerRight, child: TextButton(onPressed: () => setDialogState(() => expiry = null), child: const Text('取消会员资格'))),
       ]))),
@@ -125,6 +128,7 @@ class _UsersPageState extends State<UsersPage> {
       body: RefreshIndicator(
         onRefresh: _load, 
         child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 40), 
           children: [ 
             TextField(
@@ -387,6 +391,8 @@ Future<bool> confirmAdminAction(BuildContext context, {required String title, re
   return await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(title),
       content: Text(message, style: const TextStyle(height: 1.55)),
       actions: [
@@ -446,6 +452,8 @@ class _CategoriesPageState extends State<CategoriesPage> {
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (context) => StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         title: Text(item == null ? (parentId == null ? '新增分类' : '新增二级分类') : '编辑分类'),
         content: SizedBox(width: 480, child: Column(mainAxisSize: MainAxisSize.min, children: [
           TextField(controller: name, autofocus: true, decoration: const InputDecoration(labelText: '分类名称')),
@@ -460,7 +468,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
             onChanged: level == 1 ? null : (value) => setDialogState(() => selectedParent = value),
           ),
           const SizedBox(height: 14),
-          TextField(controller: sort, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '排序 · 数字越小越靠前')),
+          TextField(controller: sort, keyboardType: TextInputType.number, textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '排序 · 数字越小越靠前')),
         ])),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
@@ -555,13 +563,15 @@ class _PickupSitesPageState extends State<PickupSitesPage> {
     final remark = TextEditingController(text: '${site?['remark'] ?? ''}');
     final sort = TextEditingController(text: '${site?['sort_order'] ?? 0}');
     final body = await showDialog<Map<String, dynamic>>(context: context, builder: (context) => AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(site == null ? '新增提货站点' : '编辑提货站点'),
       content: SingleChildScrollView(child: SizedBox(width: 500, child: Column(mainAxisSize: MainAxisSize.min, children: [
         TextField(controller: name, autofocus: true, decoration: const InputDecoration(labelText: '站点名称 *')), const SizedBox(height: 12),
         TextField(controller: address, minLines: 2, maxLines: 4, decoration: const InputDecoration(labelText: '提货地址 *')), const SizedBox(height: 12),
         TextField(controller: phone, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: '联系电话 *')), const SizedBox(height: 12),
         TextField(controller: remark, minLines: 2, maxLines: 4, decoration: const InputDecoration(labelText: '备注')), const SizedBox(height: 12),
-        TextField(controller: sort, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '排序')),
+        TextField(controller: sort, keyboardType: TextInputType.number, textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '排序')),
       ]))),
       actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')), FilledButton(onPressed: () { if (name.text.trim().isEmpty || address.text.trim().isEmpty || phone.text.trim().isEmpty) return; Navigator.pop(context, {'name': name.text.trim(), 'address': address.text.trim(), 'phone': phone.text.trim(), 'remark': remark.text.trim(), 'sort_order': int.tryParse(sort.text) ?? 0}); }, child: const Text('保存'))],
     ));
@@ -741,7 +751,7 @@ class _BannersPageState extends State<BannersPage> {
   }
   Future<void> _saveLink(Map<String, dynamic> banner) async {
     final controller = TextEditingController(text: '${banner['link_url'] ?? ''}');
-    final link = await showDialog<String>(context: context, builder: (context) => AlertDialog(title: const Text('轮播图跳转链接'), content: SizedBox(width: 480, child: TextField(controller: controller, autofocus: true, keyboardType: TextInputType.url, decoration: const InputDecoration(hintText: '/search 或 https://...'))), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')), FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()), child: const Text('保存'))]));
+    final link = await showDialog<String>(context: context, builder: (context) => AlertDialog(scrollable: true, insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24), title: const Text('轮播图跳转链接'), content: SizedBox(width: 480, child: TextField(controller: controller, autofocus: true, keyboardType: TextInputType.url, textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(hintText: '/search 或 https://...'))), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')), FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()), child: const Text('保存'))]));
     controller.dispose(); if (link == null) return;
     try { await widget.session.api.request('PUT', '/api/banners/${banner['id']}', body: {'link_url': link}); await _load(); } catch (e) { if (mounted) showMessage(context, e.toString(), error: true); }
   }
@@ -788,11 +798,13 @@ class _CouponsPageState extends State<CouponsPage> {
     var active = coupon?['is_active'] != false;
     DateTime? expires = DateTime.tryParse('${coupon?['expires_at'] ?? ''}')?.toLocal();
     final body = await showDialog<Map<String, dynamic>>(context: context, builder: (context) => StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(coupon == null ? '新建优惠券' : '编辑优惠券'),
       content: SingleChildScrollView(child: SizedBox(width: 520, child: Column(mainAxisSize: MainAxisSize.min, children: [
         TextField(controller: name, autofocus: true, decoration: const InputDecoration(labelText: '优惠券名称 *')), const SizedBox(height: 12),
-        Row(children: [Expanded(child: TextField(controller: minAmount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: '满多少可用', prefixText: 'S\$ '))), const SizedBox(width: 10), Expanded(child: TextField(controller: discount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: '减多少', prefixText: 'S\$ ')))]), const SizedBox(height: 12),
-        Row(children: [Expanded(child: TextField(controller: totalLimit, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '总张数上限', hintText: '留空表示不限'))), const SizedBox(width: 10), Expanded(child: TextField(controller: perUser, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '每人限领')))]), const SizedBox(height: 12),
+        ResponsiveFieldPair(first: TextField(controller: minAmount, keyboardType: const TextInputType.numberWithOptions(decimal: true), textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '满多少可用', prefixText: 'S\$ ')), second: TextField(controller: discount, keyboardType: const TextInputType.numberWithOptions(decimal: true), textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '减多少', prefixText: 'S\$ '))), const SizedBox(height: 12),
+        ResponsiveFieldPair(first: TextField(controller: totalLimit, keyboardType: TextInputType.number, textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '总张数上限', hintText: '留空表示不限')), second: TextField(controller: perUser, keyboardType: TextInputType.number, textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '每人限领'))), const SizedBox(height: 12),
         OutlinedButton.icon(onPressed: () async { final date = await showDatePicker(context: context, initialDate: expires ?? DateTime.now().add(const Duration(days: 30)), firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650))); if (date == null || !context.mounted) return; final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(expires ?? DateTime.now())); if (time != null) setDialogState(() => expires = DateTime(date.year, date.month, date.day, time.hour, time.minute)); }, icon: const Icon(Icons.event_outlined, size: 18), label: Text(expires == null ? '设置过期时间 · 当前永久有效' : '有效至 ${formatDate(expires!.toIso8601String())}')), const SizedBox(height: 4),
         if (expires != null) Align(alignment: Alignment.centerRight, child: TextButton(onPressed: () => setDialogState(() => expires = null), child: const Text('改为永久有效'))),
         SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('启用'), subtitle: const Text('停用后不能继续发放，已发出的券不受影响'), value: active, onChanged: (value) => setDialogState(() => active = value)),
@@ -808,6 +820,8 @@ class _CouponsPageState extends State<CouponsPage> {
     var scope = 'all';
     final emails = TextEditingController();
     final body = await showDialog<Map<String, dynamic>>(context: context, builder: (context) => StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text('发放 · ${coupon['name']}'),
       content: SizedBox(width: 500, child: Column(mainAxisSize: MainAxisSize.min, children: [
         DropdownButtonFormField<String>(value: scope, decoration: const InputDecoration(labelText: '发放对象'), items: const [DropdownMenuItem(value: 'all', child: Text('全体用户')), DropdownMenuItem(value: 'users', child: Text('指定用户'))], onChanged: (value) => setDialogState(() => scope = value ?? 'all')),
@@ -864,13 +878,15 @@ class _GroupbuyPageState extends State<GroupbuyPage> {
     var minutes = intValue(campaign?['time_limit_minutes']) ?? 1440;
     var active = campaign?['is_active'] != false;
     final body = await showDialog<Map<String, dynamic>>(context: context, builder: (context) => StatefulBuilder(builder: (context, setDialogState) { final product = _product(productId); final skus = listMap(product['skus']); if (!skus.any((e) => intValue(e['id']) == skuId)) skuId = null; return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(campaign == null ? '新建拼团活动' : '编辑拼团活动'),
       content: SingleChildScrollView(child: SizedBox(width: 540, child: Column(mainAxisSize: MainAxisSize.min, children: [
         DropdownButtonFormField<int>(value: productId, isExpanded: true, decoration: const InputDecoration(labelText: '商品 *'), items: products.map((e) => DropdownMenuItem(value: intValue(e['id']), child: Text('${e['name']}', overflow: TextOverflow.ellipsis))).toList(), onChanged: campaign != null ? null : (value) => setDialogState(() { productId = value; skuId = null; })), const SizedBox(height: 12),
         DropdownButtonFormField<int?>(value: skuId, isExpanded: true, decoration: const InputDecoration(labelText: '规格'), items: [const DropdownMenuItem<int?>(value: null, child: Text('整个商品')), ...skus.map((e) => DropdownMenuItem<int?>(value: intValue(e['id']), child: Text('${e['name']}')))], onChanged: (value) => setDialogState(() => skuId = value)), const SizedBox(height: 12),
         TextField(controller: title, decoration: const InputDecoration(labelText: '套餐标题', hintText: '例如：3kg 装小龙虾')), const SizedBox(height: 12),
-        Row(children: [Expanded(child: TextField(controller: price, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: '拼团价', prefixText: 'S\$ '))), const SizedBox(width: 10), Expanded(child: TextField(controller: target, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '成团人数')))]), const SizedBox(height: 12),
-        TextField(controller: minimum, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '每人最低数量')), const SizedBox(height: 12),
+        ResponsiveFieldPair(first: TextField(controller: price, keyboardType: const TextInputType.numberWithOptions(decimal: true), textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '拼团价', prefixText: 'S\$ ')), second: TextField(controller: target, keyboardType: TextInputType.number, textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '成团人数'))), const SizedBox(height: 12),
+        TextField(controller: minimum, keyboardType: TextInputType.number, textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: const InputDecoration(labelText: '每人最低数量')), const SizedBox(height: 12),
         DropdownButtonFormField<int>(value: minutes, decoration: const InputDecoration(labelText: '成团时限'), items: const [DropdownMenuItem(value: 1, child: Text('1 分钟 · 测试')), DropdownMenuItem(value: 60, child: Text('1 小时')), DropdownMenuItem(value: 360, child: Text('6 小时')), DropdownMenuItem(value: 720, child: Text('12 小时')), DropdownMenuItem(value: 1440, child: Text('24 小时')), DropdownMenuItem(value: 4320, child: Text('3 天'))], onChanged: (value) => setDialogState(() => minutes = value ?? 1440)),
         if (campaign != null) SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('启用活动'), value: active, onChanged: (value) => setDialogState(() => active = value)),
       ]))),
@@ -909,8 +925,8 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _loadNotifyEmail() async { try { final data = await widget.session.api.request('GET', '/api/admin/config/notify_email'); if (data is Map) notifyEmail.text = '${data['value'] ?? ''}'; } catch (_) {} finally { if (mounted) setState(() => loadingEmail = false); } }
   Future<void> _saveNotifyEmail() async { final values = notifyEmail.text.split(RegExp(r'[,，;；\s]+')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList(); final invalid = values.where((e) => !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(e)).toList(); if (invalid.isNotEmpty) return showMessage(context, '邮箱格式不正确：${invalid.join(', ')}', error: true); try { await widget.session.api.request('PUT', '/api/admin/config/', body: {'key': 'notify_email', 'value': values.join(', ')}); if (mounted) showMessage(context, values.isEmpty ? '已关闭新订单邮件通知' : '通知邮箱已保存'); } catch (e) { if (mounted) showMessage(context, e.toString(), error: true); } }
   @override
-  Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: const Text('系统设置')), body: ListView(padding: const EdgeInsets.fromLTRB(24, 16, 24, 48), children: [ 
-    SoftSection(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [const Text('NOTIFICATION', style: TextStyle(color: AdminPalette.primary, fontWeight: FontWeight.w700, fontSize: 11, letterSpacing: 1.4)), const SizedBox(height: 12), const Text('新订单通知邮箱', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18)), const SizedBox(height: 8), const Text('支持多个邮箱，用逗号分隔；留空即关闭邮件通知。', style: TextStyle(fontSize: 13, color: AdminPalette.muted)), const SizedBox(height: 20), TextField(controller: notifyEmail, enabled: !loadingEmail, keyboardType: TextInputType.emailAddress, decoration: InputDecoration(hintText: loadingEmail ? '读取中…' : 'boss@example.com, sales@example.com')), const SizedBox(height: 14), FilledButton(onPressed: loadingEmail ? null : _saveNotifyEmail, child: const Text('保存通知邮箱'))])),
+  Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: const Text('系统设置')), body: ListView(keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, padding: const EdgeInsets.fromLTRB(18, 16, 18, 100), children: [ 
+    SoftSection(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [const Text('NOTIFICATION', style: TextStyle(color: AdminPalette.primary, fontWeight: FontWeight.w700, fontSize: 11, letterSpacing: 1.4)), const SizedBox(height: 12), const Text('新订单通知邮箱', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18)), const SizedBox(height: 8), const Text('支持多个邮箱，用逗号分隔；留空即关闭邮件通知。', style: TextStyle(fontSize: 13, color: AdminPalette.muted)), const SizedBox(height: 20), TextField(controller: notifyEmail, enabled: !loadingEmail, keyboardType: TextInputType.emailAddress, textInputAction: TextInputAction.done, scrollPadding: mobileFormScrollPadding(context), onSubmitted: (_) => FocusScope.of(context).unfocus(), decoration: InputDecoration(hintText: loadingEmail ? '读取中…' : 'boss@example.com, sales@example.com')), const SizedBox(height: 14), FilledButton(onPressed: loadingEmail ? null : _saveNotifyEmail, child: const Text('保存通知邮箱'))])),
     const SizedBox(height: 24), OutlinedButton(onPressed: () async { await widget.session.logout(); if (mounted) Navigator.pop(context); }, style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error, minimumSize: const Size.fromHeight(50)), child: const Text('退出登录')), 
   ]));
 }
@@ -991,10 +1007,12 @@ class _ProductPricingDetailPageState extends State<ProductPricingDetailPage> {
   Widget build(BuildContext context) {
     final skus = listMap(widget.product['skus']);
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(title: Text('${widget.product['name']} · 定价')),
-      bottomNavigationBar: BottomActionBar(child: FilledButton(onPressed: saving ? null : _save, child: Text(saving ? '保存中…' : '统一保存'))),
+      bottomNavigationBar: KeyboardSafeActionBar(child: FilledButton(onPressed: saving ? null : _save, child: Text(saving ? '保存中…' : '统一保存'))),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(18, 8, 18, 140),
         children: [
           Text('输入与基准价相同的金额，即恢复默认价格。当前用户为${wholesale ? '批发' : '零售'}商家。', style: const TextStyle(color: AdminPalette.muted, fontSize: 13, height: 1.5)),
           ...skus.map((sku) {
@@ -1009,6 +1027,9 @@ class _ProductPricingDetailPageState extends State<ProductPricingDetailPage> {
                   TextField(
                     controller: controllers[id],
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    textInputAction: TextInputAction.done,
+                    scrollPadding: mobileFormScrollPadding(context),
+                    onSubmitted: (_) => FocusScope.of(context).unfocus(),
                     decoration: InputDecoration(
                       labelText: '当前生效价',
                       prefixText: 'S\$ ',
@@ -1048,6 +1069,8 @@ class _ProductReviewsPageState extends State<ProductReviewsPage> {
     final images = (review?['images'] is List ? List<String>.from((review!['images'] as List).map((e) => '$e')) : <String>[]);
     var uploading = false;
     final body = await showDialog<Map<String, dynamic>>(context: context, builder: (context) => StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(review == null ? '新增评价' : '编辑评价'),
       content: SingleChildScrollView(child: SizedBox(width: 520, child: Column(mainAxisSize: MainAxisSize.min, children: [
         TextField(controller: name, autofocus: true, decoration: const InputDecoration(labelText: '评价人名称 *')), const SizedBox(height: 12), DropdownButtonFormField<int>(value: rating, decoration: const InputDecoration(labelText: '评分'), items: [5,4,3,2,1].map((e) => DropdownMenuItem(value: e, child: Text('$e 星'))).toList(), onChanged: (value) => setDialogState(() => rating = value ?? 5)), const SizedBox(height: 12), TextField(controller: content, minLines: 3, maxLines: 6, decoration: const InputDecoration(labelText: '评价内容')), const SizedBox(height: 12),
