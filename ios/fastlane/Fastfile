@@ -21,7 +21,7 @@ platform :ios do
       key_id: ENV["APP_STORE_CONNECT_API_KEY_ID"],
       issuer_id: ENV["APP_STORE_CONNECT_API_ISSUER_ID"],
       key_content: ENV["APP_STORE_CONNECT_API_KEY_CONTENT"],
-      is_key_content_base64: true,
+      is_key_content_base64: false,
       in_house: false # 【需修改】如果是 Apple Enterprise 账号(In-House分发)改成 true
     )
   end
@@ -59,7 +59,8 @@ platform :ios do
       git_url: "https://github.com/kyleandzhang-dot/ios-certificates.git",
       git_basic_authorization: ENV["MATCH_GIT_BASIC_AUTHORIZATION"],
       keychain_name: Actions.lane_context[:CI_KEYCHAIN_NAME],
-      keychain_password: Actions.lane_context[:CI_KEYCHAIN_PASSWORD]
+      keychain_password: Actions.lane_context[:CI_KEYCHAIN_PASSWORD],
+      force: true # 【临时】强制重新生成 profile,让新增的 Push/Time-Sensitive capability 生效,验证通过后改回 false
     )
 
     # 【新增】强制把 Team / 签名方式 / Provisioning Profile 写入 Xcode 项目,
