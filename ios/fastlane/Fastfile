@@ -96,7 +96,7 @@ platform :ios do
 
     match(
       type: "appstore",
-      readonly: true, # 证书/profile 已生成好,日常 CI 只读复用即可
+      readonly: false, # 【临时】首次为 com.seaovat.app 生成 appstore 类型 profile,生成后改回 true
       app_identifier: "com.seaovat.app",
       git_url: "https://github.com/kyleandzhang-dot/ios-certificates.git",
       git_basic_authorization: ENV["MATCH_GIT_BASIC_AUTHORIZATION"],
