@@ -55,7 +55,6 @@ class _LoginPageState extends State<LoginPage> {
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) => SingleChildScrollView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
             child: ConstrainedBox(
               constraints: BoxConstraints(minHeight: constraints.maxHeight - 64),
@@ -160,7 +159,6 @@ class _AdminShellState extends State<AdminShell>
   bool hasText = false;
   bool summaryLoading = true;
   bool alertsEnabled = adminAlertsEnabled;
-  bool notificationSeeded = false;
   bool notificationPolling = false;
   bool alertDialogOpen = false;
   bool aiSessionExpiring = false;
@@ -174,7 +172,6 @@ class _AdminShellState extends State<AdminShell>
   double todayRevenue = 0;
   Timer? notificationTimer;
   Timer? aiSessionTimer;
-  Timer? alertSoundTimer;
   Timer? notificationReconnectTimer;
   Timer? notificationPingTimer;
   StreamSubscription<dynamic>? notificationSocketSubscription;
@@ -183,9 +180,6 @@ class _AdminShellState extends State<AdminShell>
   int notificationReconnectSeconds = 1;
   int lastAdminEventId = 0;
   int appBadgeCount = 0;
-  final knownOrderIds = <String>{};
-  final knownRechargeIds = <String>{};
-  final knownWithdrawalIds = <String>{};
   final seenAdminEventIds = <int>{};
   final pendingAlerts = <_BusinessAlert>[];
 
@@ -310,7 +304,6 @@ class _AdminShellState extends State<AdminShell>
     setAdminNotificationHandler(null);
     notificationTimer?.cancel();
     aiSessionTimer?.cancel();
-    alertSoundTimer?.cancel();
     notificationReconnectTimer?.cancel();
     notificationPingTimer?.cancel();
     notificationSocketSubscription?.cancel();
@@ -374,7 +367,6 @@ class _AdminShellState extends State<AdminShell>
     Map<String, dynamic> payload,
   ) async {
     if (!mounted || !widget.session.signedIn) return;
-    await _applyBadgeCount(_badgeFromPayload(payload));
     switch (method) {
       case 'apnsToken':
         await _registerApnsDevice(
@@ -383,9 +375,14 @@ class _AdminShellState extends State<AdminShell>
         );
         return;
       case 'notificationReceived':
+        final eventId = _eventId(payload);
+        if (eventId == null || !seenAdminEventIds.contains(eventId)) {
+          await _applyBadgeCount(_badgeFromPayload(payload));
+        }
         await _handleAdminEvent(payload);
         return;
       case 'notificationOpened':
+        // 点击通知后由 ack 接口返回最新 pending_count，避免旧 APNs 角标覆盖新值。
         await _handleAdminEvent(payload, openDirectly: true);
         return;
       case 'apnsError':
@@ -422,7 +419,7 @@ class _AdminShellState extends State<AdminShell>
     try {
       final data = await widget.session.api.request(
         'GET',
-        '/api/admin/notifications/events?after_id=0&pending_only=true&limit=500',
+        '/api/admin/notifications/events?after_id=$lastAdminEventId&pending_only=true&limit=500',
       );
       if (data is! Map) return;
       await _applyBadgeCount(data['pending_count']);
@@ -431,8 +428,18 @@ class _AdminShellState extends State<AdminShell>
       for (final item in items.whereType<Map>()) {
         await _handleAdminEvent(Map<String, dynamic>.from(item));
       }
+      final serverLastId = data['last_id'] is int
+          ? data['last_id'] as int
+          : int.tryParse('${data['last_id'] ?? ''}');
+      if (serverLastId != null && serverLastId > lastAdminEventId) {
+        lastAdminEventId = serverLastId;
+        await widget.session.prefs.setInt(
+          'admin_last_event_id',
+          lastAdminEventId,
+        );
+      }
     } catch (_) {
-      // WebSocket 与原有轮询仍会继续工作，下次重连时再次补拉。
+      // WebSocket 会继续重连，下次重连时再次补拉遗漏事件。
     }
   }
 
@@ -486,14 +493,18 @@ class _AdminShellState extends State<AdminShell>
     }
   }
 
-  void _handleSocketMessage(dynamic raw) {
+  Future<void> _handleSocketMessage(dynamic raw) async {
     try {
       final decoded = raw is String ? jsonDecode(raw) : raw;
       if (decoded is! Map || decoded['type'] != 'admin_event') return;
-      _applyBadgeCount(decoded['pending_count']);
       final event = decoded['event'];
       if (event is Map) {
-        _handleAdminEvent(Map<String, dynamic>.from(event));
+        final normalized = Map<String, dynamic>.from(event);
+        final eventId = _eventId(normalized);
+        if (eventId == null || !seenAdminEventIds.contains(eventId)) {
+          await _applyBadgeCount(decoded['pending_count']);
+        }
+        await _handleAdminEvent(normalized);
       }
     } catch (_) {}
   }
@@ -532,16 +543,6 @@ class _AdminShellState extends State<AdminShell>
     if (parsed == null) return;
     appBadgeCount = parsed.clamp(0, 999) as int;
     await setAdminAppBadge(appBadgeCount);
-  }
-
-  Future<void> _refreshAdminBadgeCount() async {
-    try {
-      final data = await widget.session.api.request(
-        'GET',
-        '/api/admin/notifications/events?after_id=0&pending_only=true&limit=1',
-      );
-      if (data is Map) await _applyBadgeCount(data['pending_count']);
-    } catch (_) {}
   }
 
   String _eventText(
@@ -604,16 +605,6 @@ class _AdminShellState extends State<AdminShell>
       eventId: eventId,
       recordId: (payload['order_id'] ?? payload['recharge_id'] ?? payload['withdrawal_id'])?.toString(),
     );
-    if (alert.recordId != null) {
-      if (type == _BusinessAlertType.order) {
-        knownOrderIds.add(alert.recordId!);
-      } else if (type == _BusinessAlertType.recharge) {
-        knownRechargeIds.add(alert.recordId!);
-      } else {
-        knownWithdrawalIds.add(alert.recordId!);
-      }
-    }
-
     if (openDirectly) {
       await _acknowledgeAdminEvent(eventId);
       await _openAlertTarget(alert);
@@ -621,6 +612,7 @@ class _AdminShellState extends State<AdminShell>
     }
     if (wasSeen) return;
     pendingAlerts.add(alert);
+    showAdminSystemNotification(title: alert.title, body: alert.body);
     if (!alertDialogOpen) _showNextBusinessAlert();
   }
 
@@ -650,9 +642,6 @@ class _AdminShellState extends State<AdminShell>
     if (mounted) _loadSummary();
   }
 
-  String _recordId(Map<String, dynamic> item) =>
-      '${item['id'] ?? item['order_no'] ?? item['created_at'] ?? item.hashCode}';
-
   Future<void> _pollBusinessAlerts() async {
     if (notificationPolling || !widget.session.signedIn) return;
     notificationPolling = true;
@@ -667,71 +656,8 @@ class _AdminShellState extends State<AdminShell>
       final recharges = result[1];
       final withdrawals = result[2];
       _applySummary(orders, recharges, withdrawals);
-
-      if (!notificationSeeded) {
-        knownOrderIds.addAll(orders.map(_recordId));
-        knownRechargeIds.addAll(recharges.map(_recordId));
-        knownWithdrawalIds.addAll(withdrawals.map(_recordId));
-        notificationSeeded = true;
-        return;
-      }
-
-      final newOrders = orders
-          .where((item) => !knownOrderIds.contains(_recordId(item)))
-          .toList()
-        ..sort((a, b) => '${a['created_at']}'.compareTo('${b['created_at']}'));
-      final newRecharges = recharges
-          .where((item) =>
-              !knownRechargeIds.contains(_recordId(item)) &&
-              '${item['status'] ?? 'pending'}' == 'pending')
-          .toList()
-        ..sort((a, b) => '${a['created_at']}'.compareTo('${b['created_at']}'));
-      final newWithdrawals = withdrawals
-          .where((item) =>
-              !knownWithdrawalIds.contains(_recordId(item)) &&
-              '${item['status'] ?? 'pending'}' == 'pending')
-          .toList()
-        ..sort((a, b) => '${a['created_at']}'.compareTo('${b['created_at']}'));
-
-      knownOrderIds.addAll(orders.map(_recordId));
-      knownRechargeIds.addAll(recharges.map(_recordId));
-      knownWithdrawalIds.addAll(withdrawals.map(_recordId));
-
-      for (final order in newOrders) {
-        final alert = _BusinessAlert(
-          type: _BusinessAlertType.order,
-          title: '收到新订单',
-          body: '订单 ${order['order_no'] ?? '#${order['id']}'} · ${money(order['total'])}',
-        );
-        pendingAlerts.add(alert);
-        showAdminSystemNotification(title: alert.title, body: alert.body);
-      }
-      for (final recharge in newRecharges) {
-        final alert = _BusinessAlert(
-          type: _BusinessAlertType.recharge,
-          title: '收到新充值',
-          body: '充值单 #${recharge['id']} · ${money(recharge['amount'])} · 等待审核',
-        );
-        pendingAlerts.add(alert);
-        showAdminSystemNotification(title: alert.title, body: alert.body);
-      }
-      for (final withdrawal in newWithdrawals) {
-        final alert = _BusinessAlert(
-          type: _BusinessAlertType.withdrawal,
-          title: '收到骑手提现',
-          body: '提现单 #${withdrawal['id']} · ${money(withdrawal['amount'])} · 等待审核',
-        );
-        pendingAlerts.add(alert);
-        showAdminSystemNotification(title: alert.title, body: alert.body);
-      }
-
-      if (newOrders.isNotEmpty || newRecharges.isNotEmpty || newWithdrawals.isNotEmpty) {
-        await _refreshAdminBadgeCount();
-      }
-
-      if (pendingAlerts.isNotEmpty && !alertDialogOpen) _showNextBusinessAlert();
     } catch (_) {
-      // 后台提醒失败不打断当前操作，下一轮会自动重试。
+      // 统计刷新失败不打断当前操作，下一轮会自动重试。
     } finally {
       notificationPolling = false;
     }
@@ -761,11 +687,6 @@ class _AdminShellState extends State<AdminShell>
     alertDialogOpen = true;
     final alert = pendingAlerts.removeAt(0);
     await playAdminAlertSound();
-    alertSoundTimer?.cancel();
-    alertSoundTimer = Timer.periodic(
-      const Duration(seconds: 3),
-      (_) => playAdminAlertSound(),
-    );
 
     final open = await showDialog<bool>(
       context: context,
@@ -806,7 +727,6 @@ class _AdminShellState extends State<AdminShell>
         ],
       ),
     );
-    alertSoundTimer?.cancel();
     await stopAdminAlertSound();
     alertDialogOpen = false;
 
@@ -1000,9 +920,7 @@ class _AdminShellState extends State<AdminShell>
     );
   }
 
-  Widget _buildChat(bool desktop) {
-    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
-    return Column(children: [
+  Widget _buildChat(bool desktop) => Column(children: [
     _ConsoleSummary(
       loading: summaryLoading,
       orders: todayOrders,
@@ -1019,7 +937,6 @@ class _AdminShellState extends State<AdminShell>
     Expanded(
       child: ListView.builder(
         controller: scroll,
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
         itemCount: messages.length + (sending ? 1 : 0),
         itemBuilder: (context, index) {
@@ -1031,7 +948,7 @@ class _AdminShellState extends State<AdminShell>
         },
       ),
     ),
-    if (!desktop && !keyboardVisible) _PortalStrip(onOpen: _openPortal),
+    if (!desktop) _PortalStrip(onOpen: _openPortal),
     SafeArea(
       top: false,
       child: Padding(
@@ -1052,7 +969,6 @@ class _AdminShellState extends State<AdminShell>
                   minLines: 1,
                   maxLines: 6,
                   textInputAction: TextInputAction.newline,
-                  scrollPadding: mobileFormScrollPadding(context),
                   style: const TextStyle(fontSize: 15, height: 1.4),
                   decoration: const InputDecoration(
                     hintText: '问订单、营收、商品或用户…',
@@ -1087,8 +1003,7 @@ class _AdminShellState extends State<AdminShell>
         ),
       ),
     ),
-    ]);
-  }
+  ]);
 }
 
 class _ChatToolbar extends StatelessWidget {
@@ -1099,44 +1014,39 @@ class _ChatToolbar extends StatelessWidget {
   final VoidCallback onNewTopic;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final compact = constraints.maxWidth < 390;
-      return Container(
-        height: 44,
-        padding: EdgeInsets.symmetric(horizontal: compact ? 12 : 20),
-        decoration: const BoxDecoration(
-          color: AdminPalette.surface,
-          border: Border(bottom: BorderSide(color: AdminPalette.line)),
+  Widget build(BuildContext context) => Container(
+    height: 44,
+    padding: const EdgeInsets.symmetric(horizontal: 20),
+    decoration: const BoxDecoration(
+      color: AdminPalette.surface,
+      border: Border(bottom: BorderSide(color: AdminPalette.line)),
+    ),
+    child: Row(children: [
+      const Text('有什么问题都可以问我', style: TextStyle(fontSize: 11.5, color: AdminPalette.muted)),
+      const Spacer(),
+      TextButton.icon(
+        onPressed: alertsEnabled ? null : onEnableAlerts,
+        style: TextButton.styleFrom(
+          minimumSize: Size.zero,
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
-        child: Row(children: [
-          if (!compact) const Text('有什么问题都可以问我', style: TextStyle(fontSize: 11.5, color: AdminPalette.muted)),
-          if (!compact) const Spacer(),
-          TextButton.icon(
-            onPressed: alertsEnabled ? null : onEnableAlerts,
-            style: TextButton.styleFrom(
-              minimumSize: Size.zero,
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            icon: Icon(alertsEnabled ? Icons.notifications_active_outlined : Icons.notifications_none_rounded, size: 15),
-            label: Text(alertsEnabled ? '提醒已开启' : '开启提醒', style: const TextStyle(fontSize: 11.5)),
-          ),
-          const Spacer(),
-          TextButton.icon(
-            onPressed: sending ? null : onNewTopic,
-            style: TextButton.styleFrom(
-              minimumSize: Size.zero,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7), side: const BorderSide(color: AdminPalette.line)),
-            ),
-            icon: const Icon(Icons.add_rounded, size: 15),
-            label: const Text('新话题', style: TextStyle(fontSize: 11.5)),
-          ),
-        ]),
-      );
-    },
+        icon: Icon(alertsEnabled ? Icons.notifications_active_outlined : Icons.notifications_none_rounded, size: 15),
+        label: Text(alertsEnabled ? '提醒已开启' : '开启提醒', style: const TextStyle(fontSize: 11.5)),
+      ),
+      const SizedBox(width: 4),
+      TextButton.icon(
+        onPressed: sending ? null : onNewTopic,
+        style: TextButton.styleFrom(
+          minimumSize: Size.zero,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7), side: const BorderSide(color: AdminPalette.line)),
+        ),
+        icon: const Icon(Icons.add_rounded, size: 15),
+        label: const Text('新话题', style: TextStyle(fontSize: 11.5)),
+      ),
+    ]),
   );
 }
 
@@ -1151,57 +1061,42 @@ class _ConsoleSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final placeholder = loading ? '—' : null;
-    final pendingButton = Material(
-      color: actionNeeded > 0 ? const Color(0xffc62828) : AdminPalette.lineSoft,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(8),
-        side: BorderSide(color: actionNeeded > 0 ? const Color(0xffc62828) : AdminPalette.line),
-      ),
-      child: InkWell(
-        onTap: onPendingTap,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(actionNeeded > 0 ? Icons.priority_high_rounded : Icons.task_alt_rounded, size: 15, color: actionNeeded > 0 ? Colors.white : AdminPalette.muted),
-            const SizedBox(width: 6),
-            Text('待处理订单', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
-            const SizedBox(width: 6),
-            Text(placeholder ?? '$actionNeeded', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
-            const SizedBox(width: 3),
-            Icon(Icons.chevron_right_rounded, size: 16, color: actionNeeded > 0 ? Colors.white70 : AdminPalette.subtle),
-          ]),
-        ),
-      ),
-    );
-
-    return LayoutBuilder(builder: (context, constraints) {
-      final compact = constraints.maxWidth < 390;
-      return Container(
-        width: double.infinity,
-        padding: EdgeInsets.symmetric(horizontal: compact ? 14 : 18, vertical: 10),
-        decoration: const BoxDecoration(color: AdminPalette.surface, border: Border(bottom: BorderSide(color: AdminPalette.line))),
-        child: compact
-            ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Row(children: [
-                  Expanded(child: _TinyMetric(label: '今日订单', value: placeholder ?? '$orders')),
-                  const SizedBox(width: 16),
-                  Expanded(child: _TinyMetric(label: '今日收款', value: placeholder ?? money(revenue))),
-                ]),
-                const SizedBox(height: 8),
-                pendingButton,
-              ])
-            : Row(children: [
-                _TinyMetric(label: '今日订单', value: placeholder ?? '$orders'),
-                const SizedBox(width: 18),
-                Container(width: 1, height: 28, color: AdminPalette.line),
-                const SizedBox(width: 18),
-                _TinyMetric(label: '今日收款', value: placeholder ?? money(revenue)),
-                const Spacer(),
-                pendingButton,
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+      decoration: const BoxDecoration(color: AdminPalette.surface, border: Border(bottom: BorderSide(color: AdminPalette.line))),
+      child: Row(children: [
+        _TinyMetric(label: '今日订单', value: placeholder ?? '$orders'),
+        const SizedBox(width: 18),
+        Container(width: 1, height: 28, color: AdminPalette.line),
+        const SizedBox(width: 18),
+        _TinyMetric(label: '今日收款', value: placeholder ?? money(revenue)),
+        const Spacer(),
+        Material(
+          color: actionNeeded > 0 ? const Color(0xffc62828) : AdminPalette.lineSoft,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: actionNeeded > 0 ? const Color(0xffc62828) : AdminPalette.line),
+          ),
+          child: InkWell(
+            onTap: onPendingTap,
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(actionNeeded > 0 ? Icons.priority_high_rounded : Icons.task_alt_rounded, size: 15, color: actionNeeded > 0 ? Colors.white : AdminPalette.muted),
+                const SizedBox(width: 6),
+                Text('待处理订单', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
+                const SizedBox(width: 6),
+                Text(placeholder ?? '$actionNeeded', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
+                const SizedBox(width: 3),
+                Icon(Icons.chevron_right_rounded, size: 16, color: actionNeeded > 0 ? Colors.white70 : AdminPalette.subtle),
               ]),
-      );
-    });
+            ),
+          ),
+        ),
+      ]),
+    );
   }
 }
 
