@@ -225,7 +225,10 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
   late String originalStatus;
   late String status;
   late String originalFee;
+  String? originalDeliveryMethod;
+  String? deliveryMethod;
   late final TextEditingController fee;
+  late final FocusNode feeFocus;
   bool busy = false;
 
   @override
@@ -238,27 +241,57 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
     }
     status = originalStatus;
 
-    originalFee = widget.order['delivery_fee'] == null ? '' : number(widget.order['delivery_fee']).toStringAsFixed(2);
+    final rawDeliveryFee = widget.order['delivery_fee'];
+    originalFee = rawDeliveryFee == null ? '' : number(rawDeliveryFee).toStringAsFixed(2);
+    originalDeliveryMethod = rawDeliveryFee == null
+        ? null
+        : number(rawDeliveryFee) > 0 ? 'rider' : 'self';
+    deliveryMethod = originalDeliveryMethod;
     fee = TextEditingController(text: originalFee);
-    
-    // 监听输入框，用于触发重绘判断 hasChanges
-    fee.addListener(() => setState(() {})); 
+    feeFocus = FocusNode();
   }
 
   // 交互做减法：判断状态或配送费是否发生改变
-  bool get hasChanges => status != originalStatus || fee.text.trim() != originalFee;
+  bool get hasChanges => status != originalStatus ||
+      (status == 'processing' &&
+          (deliveryMethod != originalDeliveryMethod || fee.text.trim() != originalFee));
 
   @override
   void dispose() {
     fee.dispose();
+    feeFocus.dispose();
     super.dispose();
+  }
+
+  void _chooseDeliveryMethod(String method) {
+    FocusScope.of(context).unfocus();
+    if (method == 'self') {
+      fee.text = '0.00';
+    } else if ((double.tryParse(fee.text.trim()) ?? 0) <= 0) {
+      fee.clear();
+    }
+    setState(() {
+      deliveryMethod = method;
+    });
+    if (method == 'rider') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) feeFocus.requestFocus();
+      });
+    }
   }
 
   Future<void> _save() async {
     var path = '/api/orders/${widget.order['id']}/status?status=${Uri.encodeQueryComponent(status)}';
     if (status == 'processing') {
-      final value = double.tryParse(fee.text);
-      if (value == null || value <= 0) return showMessage(context, '处理中订单必须填写大于 0 的骑手配送费', error: true);
+      if (deliveryMethod == null) {
+        return showMessage(context, '请先选择自己配送或呼叫骑手', error: true);
+      }
+      final value = deliveryMethod == 'self' ? 0.0 : double.tryParse(fee.text.trim());
+      if (value == null || (deliveryMethod == 'rider' && (value <= 0 || value > 10000))) {
+        feeFocus.requestFocus();
+        return showMessage(context, '请输入大于 0 且不超过 S\$10,000 的骑手配送费', error: true);
+      }
+      FocusScope.of(context).unfocus();
       path += '&delivery_fee=${Uri.encodeQueryComponent(value.toStringAsFixed(2))}';
     }
     if (status == 'refunded' && !await confirmAdminAction(context, title: '确认退款状态', message: '系统会退还该单使用的积分并扣回已发消费积分；PayNow 实付款仍需你线下退款。确定继续吗？', confirmText: '已确认退款')) return;
@@ -292,6 +325,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
     final items = listMap(o['items']);
     
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(
         title: const Text('订单详情'),
         actions: [
@@ -303,46 +337,79 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
           const SizedBox(width: 10),
         ],
       ),
-      // 底部操作区固定吸底
-      bottomNavigationBar: Container(
-        padding: EdgeInsets.fromLTRB(24, 16, 24, MediaQuery.of(context).padding.bottom + 16),
-        decoration: const BoxDecoration(
-          color: AdminPalette.surface,
-          border: Border(top: BorderSide(color: AdminPalette.lineSoft, width: 1)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: status, 
-                    decoration: const InputDecoration(labelText: '当前订单状态', isDense: true), 
-                    items: orderStatus.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value))).toList(), 
-                    onChanged: (v) => setState(() => status = v!)
-                  )
-                ),
-                if (status == 'processing') ...[
-                  const SizedBox(width: 16), 
-                  Expanded(
-                    child: TextField(
-                      controller: fee, 
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true), 
-                      decoration: const InputDecoration(labelText: '骑手配送费', prefixText: 'S\$ ', isDense: true)
-                    )
+      // 手机键盘弹起时操作区跟随 viewInsets 上移，输入框和确定按钮始终可见。
+      bottomNavigationBar: AnimatedPadding(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+        padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(20, 14, 20, MediaQuery.of(context).padding.bottom + 14),
+          decoration: const BoxDecoration(
+            color: AdminPalette.surface,
+            border: Border(top: BorderSide(color: AdminPalette.lineSoft, width: 1)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DropdownButtonFormField<String>(
+                value: status,
+                decoration: const InputDecoration(labelText: '当前订单状态', isDense: true),
+                items: orderStatus.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value))).toList(),
+                onChanged: busy ? null : (v) => setState(() => status = v!),
+              ),
+              if (status == 'processing') ...[
+                const SizedBox(height: 12),
+                const Text('配送方式', style: TextStyle(fontSize: 12, color: AdminPalette.muted, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 8),
+                Row(children: [
+                  Expanded(child: _DeliveryMethodChoice(
+                    selected: deliveryMethod == 'self',
+                    icon: Icons.store_mall_directory_outlined,
+                    title: '自己配送',
+                    subtitle: '配送费 S\$0',
+                    onTap: busy ? null : () => _chooseDeliveryMethod('self'),
+                  )),
+                  const SizedBox(width: 10),
+                  Expanded(child: _DeliveryMethodChoice(
+                    selected: deliveryMethod == 'rider',
+                    icon: Icons.delivery_dining_outlined,
+                    title: '呼叫骑手',
+                    subtitle: '填写骑手配送费',
+                    onTap: busy ? null : () => _chooseDeliveryMethod('rider'),
+                  )),
+                ]),
+                if (deliveryMethod == 'rider') ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: fee,
+                    focusNode: feeFocus,
+                    enabled: !busy,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    textInputAction: TextInputAction.done,
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => FocusScope.of(context).unfocus(),
+                    decoration: InputDecoration(
+                      labelText: '骑手配送费',
+                      hintText: '例如 8.00',
+                      prefixText: 'S\$ ',
+                      isDense: true,
+                      suffixIcon: TextButton(
+                        onPressed: () => FocusScope.of(context).unfocus(),
+                        child: const Text('完成'),
+                      ),
+                    ),
                   ),
                 ],
               ],
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: busy || !hasChanges ? null : _save,
-              icon: const Icon(Icons.sync_rounded, size: 18),
-              label: Text(busy ? '更新中…' : hasChanges ? '更新订单状态' : '状态尚未修改'),
-            ),
-          ],
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                onPressed: busy || !hasChanges ? null : _save,
+                icon: const Icon(Icons.check_rounded, size: 18),
+                label: Text(busy ? '更新中…' : hasChanges ? '确定更新' : '状态尚未修改'),
+              ),
+            ],
+          ),
         ),
       ),
       body: ListView(
@@ -385,6 +452,48 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
       ),
     );
   }
+}
+
+class _DeliveryMethodChoice extends StatelessWidget {
+  const _DeliveryMethodChoice({
+    required this.selected,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final bool selected;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: selected ? AdminPalette.primary.withOpacity(.08) : AdminPalette.canvas,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(10),
+      side: BorderSide(color: selected ? AdminPalette.primary : AdminPalette.line),
+    ),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        child: Row(children: [
+          Icon(icon, size: 20, color: selected ? AdminPalette.primary : AdminPalette.muted),
+          const SizedBox(width: 9),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: selected ? AdminPalette.primary : AdminPalette.ink)),
+            const SizedBox(height: 2),
+            Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10.5, color: AdminPalette.muted)),
+          ])),
+          if (selected) const Icon(Icons.check_circle_rounded, size: 18, color: AdminPalette.primary),
+        ]),
+      ),
+    ),
+  );
 }
 
 class ProductsPage extends StatefulWidget {

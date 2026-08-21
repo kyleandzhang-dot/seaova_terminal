@@ -150,6 +150,7 @@ class _AdminShellState extends State<AdminShell>
   final shellKey = GlobalKey<ScaffoldState>();
   final input = TextEditingController();
   final scroll = ScrollController();
+  late final String aiConversationId;
   final messages = <_AiMessage>[
     const _AiMessage(role: _AiRole.assistant, text: '有什么问题都可以问我哦。\n例如：昨天有多少订单？今天还有哪些订单待处理？'),
   ];
@@ -161,11 +162,17 @@ class _AdminShellState extends State<AdminShell>
   bool notificationSeeded = false;
   bool notificationPolling = false;
   bool alertDialogOpen = false;
+  bool aiSessionExpiring = false;
+  int aiIdleSeconds = 1800;
+  DateTime? aiLastActivityAt;
   int todayOrders = 0;
   int pendingOrders = 0;
   int processingOrders = 0;
+  int pendingRecharges = 0;
+  int pendingWithdrawals = 0;
   double todayRevenue = 0;
   Timer? notificationTimer;
+  Timer? aiSessionTimer;
   Timer? alertSoundTimer;
   Timer? notificationReconnectTimer;
   Timer? notificationPingTimer;
@@ -174,16 +181,20 @@ class _AdminShellState extends State<AdminShell>
   bool notificationSocketConnecting = false;
   int notificationReconnectSeconds = 1;
   int lastAdminEventId = 0;
+  int appBadgeCount = 0;
   final knownOrderIds = <String>{};
   final knownRechargeIds = <String>{};
+  final knownWithdrawalIds = <String>{};
   final seenAdminEventIds = <int>{};
   final pendingAlerts = <_BusinessAlert>[];
 
   @override
   void initState() {
     super.initState();
+    aiConversationId = 'app-${DateTime.now().microsecondsSinceEpoch}';
     WidgetsBinding.instance.addObserver(this);
     input.addListener(() => setState(() => hasText = input.text.trim().isNotEmpty));
+    _loadAiSessionPolicy();
     _loadSummary();
     setAdminNotificationHandler(_handleNativeNotification);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -195,23 +206,101 @@ class _AdminShellState extends State<AdminShell>
 
   Future<void> _loadSummary() async {
     try {
-      final orders = await widget.session.api.list('/api/orders/admin/all');
-      final now = DateTime.now();
-      final today = orders.where((order) {
-        final created = DateTime.tryParse('${order['created_at']}')?.toLocal();
-        return created != null && created.year == now.year && created.month == now.month && created.day == now.day;
-      }).toList();
-      if (!mounted) return;
-      setState(() {
-        todayOrders = today.length;
-        pendingOrders = orders.where((order) => order['status'] == 'pending').length;
-        processingOrders = orders.where((order) => order['status'] == 'processing').length;
-        todayRevenue = today.where((order) => {'processing', 'shipping', 'completed'}.contains(order['status'])).fold<double>(0, (sum, order) => sum + number(order['total']));
-        summaryLoading = false;
-      });
+      final result = await Future.wait([
+        widget.session.api.list('/api/orders/admin/all'),
+        widget.session.api.list('/api/points/recharge/admin/all?status=pending'),
+        widget.session.api.list('/api/riders/admin/withdrawals'),
+      ]);
+      final orders = result[0];
+      final recharges = result[1];
+      final withdrawals = result[2];
+      _applySummary(orders, recharges, withdrawals);
     } catch (_) {
       if (mounted) setState(() => summaryLoading = false);
     }
+  }
+
+  Future<void> _loadAiSessionPolicy() async {
+    try {
+      final data = await widget.session.api.request('GET', '/api/admin/ai/capabilities');
+      if (data is! Map) return;
+      final seconds = int.tryParse('${data['conversation_idle_seconds'] ?? ''}');
+      if (seconds == null || !mounted) return;
+      aiIdleSeconds = seconds.clamp(300, 604800) as int;
+      _scheduleAiSessionExpiry();
+    } catch (_) {
+      // 兼容尚未升级的后端，继续使用默认 1800 秒。
+    }
+  }
+
+  String get _aiIdleLabel => aiIdleSeconds % 60 == 0
+      ? '${aiIdleSeconds ~/ 60}分钟'
+      : '$aiIdleSeconds秒';
+
+  String get _aiClearPath =>
+      '/api/admin/ai/clear?conversation_id=${Uri.encodeQueryComponent(aiConversationId)}';
+
+  bool get _aiSessionExpired {
+    final last = aiLastActivityAt;
+    return last != null && DateTime.now().difference(last).inSeconds >= aiIdleSeconds;
+  }
+
+  void _markAiSessionActive() {
+    aiLastActivityAt = DateTime.now();
+    _scheduleAiSessionExpiry();
+  }
+
+  void _scheduleAiSessionExpiry() {
+    aiSessionTimer?.cancel();
+    final last = aiLastActivityAt;
+    if (last == null) return;
+    final elapsed = DateTime.now().difference(last);
+    final remaining = Duration(seconds: aiIdleSeconds) - elapsed;
+    aiSessionTimer = Timer(
+      remaining.isNegative ? Duration.zero : remaining,
+      _expireAiSessionIfNeeded,
+    );
+  }
+
+  Future<void> _expireAiSessionIfNeeded() async {
+    if (!_aiSessionExpired || aiSessionExpiring) return;
+    aiSessionExpiring = true;
+    aiSessionTimer?.cancel();
+    aiLastActivityAt = null;
+    try {
+      await widget.session.api.request('POST', _aiClearPath);
+    } catch (_) {
+      // 后端也会按同一闲置时间拒绝继承过期上下文。
+    }
+    if (mounted) {
+      setState(() {
+        messages
+          ..clear()
+          ..add(_AiMessage(
+            role: _AiRole.assistant,
+            text: '上次会话已闲置超过$_aiIdleLabel，本地记录已清空。现在是一个新话题。',
+          ));
+      });
+    }
+    aiSessionExpiring = false;
+  }
+
+  void _applySummary(List<dynamic> orders, List<dynamic> recharges, List<dynamic> withdrawals) {
+    if (!mounted) return;
+    final now = DateTime.now();
+    final today = orders.where((order) {
+      final created = DateTime.tryParse('${order['created_at']}')?.toLocal();
+      return created != null && created.year == now.year && created.month == now.month && created.day == now.day;
+    }).toList();
+    setState(() {
+      todayOrders = today.length;
+      pendingOrders = orders.where((order) => order['status'] == 'pending').length;
+      processingOrders = orders.where((order) => order['status'] == 'processing').length;
+      pendingRecharges = recharges.where((item) => '${item['status'] ?? 'pending'}' == 'pending').length;
+      pendingWithdrawals = withdrawals.where((item) => '${item['status'] ?? 'pending'}' == 'pending').length;
+      todayRevenue = today.where((order) => {'processing', 'shipping', 'completed'}.contains(order['status'])).fold<double>(0, (sum, order) => sum + number(order['total']));
+      summaryLoading = false;
+    });
   }
 
   @override
@@ -219,6 +308,7 @@ class _AdminShellState extends State<AdminShell>
     WidgetsBinding.instance.removeObserver(this);
     setAdminNotificationHandler(null);
     notificationTimer?.cancel();
+    aiSessionTimer?.cancel();
     alertSoundTimer?.cancel();
     notificationReconnectTimer?.cancel();
     notificationPingTimer?.cancel();
@@ -233,6 +323,7 @@ class _AdminShellState extends State<AdminShell>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _expireAiSessionIfNeeded();
       notificationReconnectTimer?.cancel();
       _resetNotificationSocket();
       if (alertsEnabled) {
@@ -282,6 +373,7 @@ class _AdminShellState extends State<AdminShell>
     Map<String, dynamic> payload,
   ) async {
     if (!mounted || !widget.session.signedIn) return;
+    await _applyBadgeCount(_badgeFromPayload(payload));
     switch (method) {
       case 'apnsToken':
         await _registerApnsDevice(
@@ -329,9 +421,10 @@ class _AdminShellState extends State<AdminShell>
     try {
       final data = await widget.session.api.request(
         'GET',
-        '/api/admin/notifications/events?after_id=$lastAdminEventId&pending_only=true',
+        '/api/admin/notifications/events?after_id=0&pending_only=true&limit=500',
       );
       if (data is! Map) return;
+      await _applyBadgeCount(data['pending_count']);
       final items = data['items'];
       if (items is! List) return;
       for (final item in items.whereType<Map>()) {
@@ -396,6 +489,7 @@ class _AdminShellState extends State<AdminShell>
     try {
       final decoded = raw is String ? jsonDecode(raw) : raw;
       if (decoded is! Map || decoded['type'] != 'admin_event') return;
+      _applyBadgeCount(decoded['pending_count']);
       final event = decoded['event'];
       if (event is Map) {
         _handleAdminEvent(Map<String, dynamic>.from(event));
@@ -423,6 +517,30 @@ class _AdminShellState extends State<AdminShell>
   Map<String, dynamic> _eventPayload(Map<String, dynamic> event) {
     final raw = event['payload'];
     return raw is Map ? Map<String, dynamic>.from(raw) : event;
+  }
+
+  dynamic _badgeFromPayload(Map<String, dynamic> payload) {
+    final direct = payload['badge'];
+    if (direct != null) return direct;
+    final aps = payload['aps'];
+    return aps is Map ? aps['badge'] : null;
+  }
+
+  Future<void> _applyBadgeCount(dynamic raw) async {
+    final parsed = raw is int ? raw : int.tryParse('${raw ?? ''}');
+    if (parsed == null) return;
+    appBadgeCount = parsed.clamp(0, 999) as int;
+    await setAdminAppBadge(appBadgeCount);
+  }
+
+  Future<void> _refreshAdminBadgeCount() async {
+    try {
+      final data = await widget.session.api.request(
+        'GET',
+        '/api/admin/notifications/events?after_id=0&pending_only=true&limit=1',
+      );
+      if (data is Map) await _applyBadgeCount(data['pending_count']);
+    } catch (_) {}
   }
 
   String _eventText(
@@ -459,6 +577,7 @@ class _AdminShellState extends State<AdminShell>
     final type = switch (eventType) {
       'new_order' => _BusinessAlertType.order,
       'new_recharge' => _BusinessAlertType.recharge,
+      'new_rider_withdrawal' => _BusinessAlertType.withdrawal,
       _ => null,
     };
     if (type == null) return;
@@ -467,23 +586,30 @@ class _AdminShellState extends State<AdminShell>
     final wasSeen = eventId != null && seenAdminEventIds.contains(eventId);
     await _rememberEvent(eventId);
     final payload = _eventPayload(event);
-    final fallbackTitle =
-        type == _BusinessAlertType.order ? '收到新订单' : '收到新充值';
-    final fallbackBody = type == _BusinessAlertType.order
-        ? '有一笔新订单等待处理'
-        : '有一笔新充值等待审核';
+    final fallbackTitle = switch (type) {
+      _BusinessAlertType.order => '收到新订单',
+      _BusinessAlertType.recharge => '收到新充值',
+      _BusinessAlertType.withdrawal => '收到骑手提现',
+    };
+    final fallbackBody = switch (type) {
+      _BusinessAlertType.order => '有一笔新订单等待处理',
+      _BusinessAlertType.recharge => '有一笔新充值等待审核',
+      _BusinessAlertType.withdrawal => '有一笔骑手提现等待审核',
+    };
     final alert = _BusinessAlert(
       type: type,
       title: _eventText(event, 'title', fallbackTitle),
       body: _eventText(event, 'body', fallbackBody),
       eventId: eventId,
-      recordId: (payload['order_id'] ?? payload['recharge_id'])?.toString(),
+      recordId: (payload['order_id'] ?? payload['recharge_id'] ?? payload['withdrawal_id'])?.toString(),
     );
     if (alert.recordId != null) {
       if (type == _BusinessAlertType.order) {
         knownOrderIds.add(alert.recordId!);
-      } else {
+      } else if (type == _BusinessAlertType.recharge) {
         knownRechargeIds.add(alert.recordId!);
+      } else {
+        knownWithdrawalIds.add(alert.recordId!);
       }
     }
 
@@ -500,10 +626,11 @@ class _AdminShellState extends State<AdminShell>
   Future<void> _acknowledgeAdminEvent(int? eventId) async {
     if (eventId == null) return;
     try {
-      await widget.session.api.request(
+      final data = await widget.session.api.request(
         'POST',
         '/api/admin/notifications/events/$eventId/ack',
       );
+      if (data is Map) await _applyBadgeCount(data['pending_count']);
     } catch (_) {}
   }
 
@@ -512,9 +639,11 @@ class _AdminShellState extends State<AdminShell>
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => alert.type == _BusinessAlertType.order
-            ? OrdersPage(session: widget.session)
-            : RechargePage(session: widget.session),
+        builder: (_) => switch (alert.type) {
+          _BusinessAlertType.order => OrdersPage(session: widget.session),
+          _BusinessAlertType.recharge => RechargePage(session: widget.session),
+          _BusinessAlertType.withdrawal => RiderWithdrawalsPage(session: widget.session),
+        },
       ),
     );
     if (mounted) _loadSummary();
@@ -530,14 +659,18 @@ class _AdminShellState extends State<AdminShell>
       final result = await Future.wait([
         widget.session.api.list('/api/orders/admin/all'),
         widget.session.api.list('/api/points/recharge/admin/all'),
+        widget.session.api.list('/api/riders/admin/withdrawals'),
       ]);
       if (!mounted) return;
       final orders = result[0];
       final recharges = result[1];
+      final withdrawals = result[2];
+      _applySummary(orders, recharges, withdrawals);
 
       if (!notificationSeeded) {
         knownOrderIds.addAll(orders.map(_recordId));
         knownRechargeIds.addAll(recharges.map(_recordId));
+        knownWithdrawalIds.addAll(withdrawals.map(_recordId));
         notificationSeeded = true;
         return;
       }
@@ -552,9 +685,16 @@ class _AdminShellState extends State<AdminShell>
               '${item['status'] ?? 'pending'}' == 'pending')
           .toList()
         ..sort((a, b) => '${a['created_at']}'.compareTo('${b['created_at']}'));
+      final newWithdrawals = withdrawals
+          .where((item) =>
+              !knownWithdrawalIds.contains(_recordId(item)) &&
+              '${item['status'] ?? 'pending'}' == 'pending')
+          .toList()
+        ..sort((a, b) => '${a['created_at']}'.compareTo('${b['created_at']}'));
 
       knownOrderIds.addAll(orders.map(_recordId));
       knownRechargeIds.addAll(recharges.map(_recordId));
+      knownWithdrawalIds.addAll(withdrawals.map(_recordId));
 
       for (final order in newOrders) {
         final alert = _BusinessAlert(
@@ -574,8 +714,20 @@ class _AdminShellState extends State<AdminShell>
         pendingAlerts.add(alert);
         showAdminSystemNotification(title: alert.title, body: alert.body);
       }
+      for (final withdrawal in newWithdrawals) {
+        final alert = _BusinessAlert(
+          type: _BusinessAlertType.withdrawal,
+          title: '收到骑手提现',
+          body: '提现单 #${withdrawal['id']} · ${money(withdrawal['amount'])} · 等待审核',
+        );
+        pendingAlerts.add(alert);
+        showAdminSystemNotification(title: alert.title, body: alert.body);
+      }
 
-      if (newOrders.isNotEmpty) await _loadSummary();
+      if (newOrders.isNotEmpty || newRecharges.isNotEmpty || newWithdrawals.isNotEmpty) {
+        await _refreshAdminBadgeCount();
+      }
+
       if (pendingAlerts.isNotEmpty && !alertDialogOpen) _showNextBusinessAlert();
     } catch (_) {
       // 后台提醒失败不打断当前操作，下一轮会自动重试。
@@ -626,9 +778,11 @@ class _AdminShellState extends State<AdminShell>
             borderRadius: BorderRadius.circular(12),
           ),
           child: Icon(
-            alert.type == _BusinessAlertType.order
-                ? Icons.receipt_long_rounded
-                : Icons.account_balance_wallet_rounded,
+            switch (alert.type) {
+              _BusinessAlertType.order => Icons.receipt_long_rounded,
+              _BusinessAlertType.recharge => Icons.account_balance_wallet_rounded,
+              _BusinessAlertType.withdrawal => Icons.delivery_dining_rounded,
+            },
             color: AdminPalette.error,
           ),
         ),
@@ -642,7 +796,11 @@ class _AdminShellState extends State<AdminShell>
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(alert.type == _BusinessAlertType.order ? '查看订单' : '审核充值'),
+            child: Text(switch (alert.type) {
+              _BusinessAlertType.order => '查看订单',
+              _BusinessAlertType.recharge => '审核充值',
+              _BusinessAlertType.withdrawal => '审核提现',
+            }),
           ),
         ],
       ),
@@ -658,20 +816,46 @@ class _AdminShellState extends State<AdminShell>
     if (mounted && pendingAlerts.isNotEmpty) _showNextBusinessAlert();
   }
 
-  Future<void> _send() async {
-    final text = input.text.trim();
+  Future<void> _send([String? preset]) async {
+    final text = (preset ?? input.text).trim();
     if (text.isEmpty || sending) return;
-    input.clear();
+    if (aiSessionExpiring) {
+      showMessage(context, '正在同步新会话，请稍后再发送');
+      return;
+    }
+    await _expireAiSessionIfNeeded();
+    if (!mounted) return;
+    if (preset == null) input.clear();
+    _markAiSessionActive();
     setState(() {
       messages.add(_AiMessage(role: _AiRole.user, text: text));
       sending = true;
     });
     _scrollToEnd();
     try {
-      final data = await widget.session.api.request('POST', '/api/admin/ai/chat', body: {'message': text});
+      final data = await widget.session.api.request('POST', '/api/admin/ai/chat', body: {
+        'message': text,
+        'conversation_id': aiConversationId,
+      });
       final reply = data is Map ? '${data['reply'] ?? ''}'.trim() : '';
+      final display = data is Map ? _AiDisplay.tryParse(data['display']) : null;
       if (!mounted) return;
-      setState(() => messages.add(_AiMessage(role: _AiRole.assistant, text: reply.isEmpty ? '没有查到相关信息。' : reply)));
+      final serverStartedNewSession = reply.startsWith('【新会话】') ||
+          (display?.text.startsWith('【新会话】') ?? false);
+      setState(() {
+        if (serverStartedNewSession && messages.isNotEmpty) {
+          final currentQuestion = messages.last;
+          messages
+            ..clear()
+            ..add(currentQuestion);
+        }
+        messages.add(_AiMessage(
+          role: _AiRole.assistant,
+          text: reply.isEmpty ? '没有查到相关信息。' : reply,
+          display: display,
+        ));
+      });
+      _markAiSessionActive();
     } catch (e) {
       if (!mounted) return;
       setState(() => messages.add(_AiMessage(role: _AiRole.assistant, text: '请求异常：$e', error: true)));
@@ -684,14 +868,23 @@ class _AdminShellState extends State<AdminShell>
   }
 
   Future<void> _clear() async {
-    if (sending) return;
-    try { await widget.session.api.request('DELETE', '/api/admin/ai/session'); } catch (_) {}
-    if (!mounted) return;
-    setState(() {
-      messages
-        ..clear()
-        ..add(const _AiMessage(role: _AiRole.assistant, text: '有什么问题都可以问我哦。\n例如：昨天有多少订单？今天还有哪些订单待处理？'));
-    });
+    if (sending || aiSessionExpiring) return;
+    setState(() => sending = true);
+    try {
+      await widget.session.api.request('POST', _aiClearPath);
+      aiSessionTimer?.cancel();
+      aiLastActivityAt = null;
+      if (!mounted) return;
+      setState(() {
+        messages
+          ..clear()
+          ..add(const _AiMessage(role: _AiRole.assistant, text: '已开始新话题。\n有什么问题都可以问我哦。'));
+      });
+    } catch (e) {
+      if (mounted) showMessage(context, '服务器未能清空会话，请重试：$e', error: true);
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
   }
 
   void _scrollToEnd() {
@@ -711,8 +904,75 @@ class _AdminShellState extends State<AdminShell>
     );
   }
 
-  Future<void> _openOrders() async {
-    await Navigator.push(context, MaterialPageRoute(builder: (_) => OrdersPage(session: widget.session)));
+  Future<void> _openPendingCenter() async {
+    final orderCount = pendingOrders + processingOrders;
+    final entries = <_PendingEntry>[
+      if (orderCount > 0)
+        _PendingEntry('订单消息', orderCount, Icons.receipt_long_outlined, 'orders'),
+      if (pendingRecharges > 0)
+        _PendingEntry('充值审核', pendingRecharges, Icons.account_balance_wallet_outlined, 'recharges'),
+      if (pendingWithdrawals > 0)
+        _PendingEntry('骑手提现', pendingWithdrawals, Icons.delivery_dining_outlined, 'withdrawals'),
+    ];
+    final target = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(20, 18, 12, 8),
+        contentPadding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+        title: Row(children: [
+          const Expanded(child: Text('待处理订单', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+          IconButton(
+            tooltip: '关闭',
+            onPressed: () => Navigator.pop(dialogContext),
+            icon: const Icon(Icons.close_rounded, size: 20),
+          ),
+        ]),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 280, maxWidth: 380),
+          child: entries.isEmpty
+              ? const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 22),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.task_alt_rounded, color: AdminPalette.primary, size: 34),
+                    SizedBox(height: 10),
+                    Text('目前没有待处理事项', style: TextStyle(color: AdminPalette.muted)),
+                  ]),
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: entries.map((entry) => Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Material(
+                      color: AdminPalette.canvas,
+                      borderRadius: BorderRadius.circular(10),
+                      child: ListTile(
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        leading: Icon(entry.icon, color: AdminPalette.ink),
+                        title: Text(entry.label, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(color: AdminPalette.error, borderRadius: BorderRadius.circular(999)),
+                            child: Text('${entry.count}', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(Icons.chevron_right_rounded, color: AdminPalette.subtle),
+                        ]),
+                        onTap: () => Navigator.pop(dialogContext, entry.target),
+                      ),
+                    ),
+                  )).toList(),
+                ),
+        ),
+      ),
+    );
+    if (!mounted || target == null) return;
+    final page = switch (target) {
+      'recharges' => RechargePage(session: widget.session),
+      'withdrawals' => RiderWithdrawalsPage(session: widget.session),
+      _ => OrdersPage(session: widget.session),
+    };
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => page));
     if (mounted) _loadSummary();
   }
 
@@ -744,8 +1004,8 @@ class _AdminShellState extends State<AdminShell>
       loading: summaryLoading,
       orders: todayOrders,
       revenue: todayRevenue,
-      actionNeeded: pendingOrders + processingOrders,
-      onOrdersTap: _openOrders,
+      actionNeeded: pendingOrders + processingOrders + pendingRecharges + pendingWithdrawals,
+      onPendingTap: _openPendingCenter,
     ),
     _ChatToolbar(
       sending: sending,
@@ -760,7 +1020,10 @@ class _AdminShellState extends State<AdminShell>
         itemCount: messages.length + (sending ? 1 : 0),
         itemBuilder: (context, index) {
           if (index == messages.length) return const _AiThinking();
-          return _AiBubble(message: messages[index]);
+          return _AiBubble(
+            message: messages[index],
+            onAction: sending ? null : (value) => _send(value),
+          );
         },
       ),
     ),
@@ -867,12 +1130,12 @@ class _ChatToolbar extends StatelessWidget {
 }
 
 class _ConsoleSummary extends StatelessWidget {
-  const _ConsoleSummary({required this.loading, required this.orders, required this.revenue, required this.actionNeeded, required this.onOrdersTap});
+  const _ConsoleSummary({required this.loading, required this.orders, required this.revenue, required this.actionNeeded, required this.onPendingTap});
   final bool loading;
   final int orders;
   final double revenue;
   final int actionNeeded;
-  final VoidCallback onOrdersTap;
+  final VoidCallback onPendingTap;
 
   @override
   Widget build(BuildContext context) {
@@ -895,14 +1158,14 @@ class _ConsoleSummary extends StatelessWidget {
             side: BorderSide(color: actionNeeded > 0 ? const Color(0xffc62828) : AdminPalette.line),
           ),
           child: InkWell(
-            onTap: onOrdersTap,
+            onTap: onPendingTap,
             borderRadius: BorderRadius.circular(8),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
                 Icon(actionNeeded > 0 ? Icons.priority_high_rounded : Icons.task_alt_rounded, size: 15, color: actionNeeded > 0 ? Colors.white : AdminPalette.muted),
                 const SizedBox(width: 6),
-                Text(actionNeeded > 0 ? '立即处理' : '待处理', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
+                Text('待处理订单', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
                 const SizedBox(width: 6),
                 Text(placeholder ?? '$actionNeeded', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
                 const SizedBox(width: 3),
@@ -929,7 +1192,7 @@ class _TinyMetric extends StatelessWidget {
   ]);
 }
 
-enum _BusinessAlertType { order, recharge }
+enum _BusinessAlertType { order, recharge, withdrawal }
 
 class _BusinessAlert {
   const _BusinessAlert({
@@ -944,6 +1207,14 @@ class _BusinessAlert {
   final String body;
   final int? eventId;
   final String? recordId;
+}
+
+class _PendingEntry {
+  const _PendingEntry(this.label, this.count, this.icon, this.target);
+  final String label;
+  final int count;
+  final IconData icon;
+  final String target;
 }
 
 class _PortalLink {
@@ -1059,15 +1330,112 @@ class _PortalButton extends StatelessWidget {
 enum _AiRole { user, assistant }
 
 class _AiMessage {
-  const _AiMessage({required this.role, required this.text, this.error = false});
+  const _AiMessage({required this.role, required this.text, this.error = false, this.display});
   final _AiRole role;
   final String text;
   final bool error;
+  final _AiDisplay? display;
+}
+
+class _AiDisplay {
+  const _AiDisplay({
+    required this.type,
+    required this.title,
+    required this.text,
+    required this.items,
+    required this.table,
+    required this.actions,
+  });
+
+  final String type;
+  final String title;
+  final String text;
+  final List<_AiDisplayItem> items;
+  final _AiDisplayTable? table;
+  final List<_AiDisplayAction> actions;
+
+  static _AiDisplay? tryParse(dynamic raw) {
+    if (raw is! Map || int.tryParse('${raw['schema_version']}') != 1) return null;
+    const allowedTypes = {'answer', 'clarify', 'plan', 'result', 'unsupported'};
+    final requestedType = '${raw['type'] ?? 'answer'}';
+    final items = <_AiDisplayItem>[];
+    if (raw['items'] is List) {
+      for (final item in (raw['items'] as List).take(20)) {
+        if (item is! Map) continue;
+        final label = '${item['label'] ?? ''}'.trim();
+        if (label.isEmpty) continue;
+        items.add(_AiDisplayItem(label, item['value']));
+      }
+    }
+    final actions = <_AiDisplayAction>[];
+    if (raw['actions'] is List) {
+      for (final action in (raw['actions'] as List).take(2)) {
+        if (action is! Map) continue;
+        final id = '${action['id'] ?? ''}'.trim();
+        final label = '${action['label'] ?? ''}'.trim();
+        final value = '${action['value'] ?? ''}'.trim();
+        if (!{'confirm', 'cancel'}.contains(id) || label.isEmpty || value.isEmpty) continue;
+        actions.add(_AiDisplayAction(id, label, value, '${action['style'] ?? 'secondary'}'));
+      }
+    }
+    return _AiDisplay(
+      type: allowedTypes.contains(requestedType) ? requestedType : 'answer',
+      title: '${raw['title'] ?? ''}'.trim(),
+      text: '${raw['text'] ?? ''}'.trim(),
+      items: items,
+      table: _AiDisplayTable.tryParse(raw['table']),
+      actions: actions,
+    );
+  }
+}
+
+class _AiDisplayItem {
+  const _AiDisplayItem(this.label, this.value);
+  final String label;
+  final dynamic value;
+}
+
+class _AiDisplayTable {
+  const _AiDisplayTable(this.columns, this.rows, this.truncated);
+  final List<String> columns;
+  final List<List<dynamic>> rows;
+  final bool truncated;
+
+  static _AiDisplayTable? tryParse(dynamic raw) {
+    if (raw is! Map || raw['columns'] is! List) return null;
+    final columns = (raw['columns'] as List)
+        .take(8)
+        .map((value) => '$value'.trim())
+        .where((value) => value.isNotEmpty)
+        .toList();
+    if (columns.isEmpty) return null;
+    final rows = <List<dynamic>>[];
+    if (raw['rows'] is List) {
+      for (final row in (raw['rows'] as List).take(20)) {
+        if (row is! List) continue;
+        final values = row.take(columns.length).toList();
+        while (values.length < columns.length) {
+          values.add(null);
+        }
+        rows.add(values);
+      }
+    }
+    return _AiDisplayTable(columns, rows, raw['truncated'] == true);
+  }
+}
+
+class _AiDisplayAction {
+  const _AiDisplayAction(this.id, this.label, this.value, this.style);
+  final String id;
+  final String label;
+  final String value;
+  final String style;
 }
 
 class _AiBubble extends StatelessWidget {
-  const _AiBubble({required this.message});
+  const _AiBubble({required this.message, this.onAction});
   final _AiMessage message;
+  final ValueChanged<String>? onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -1085,17 +1453,125 @@ class _AiBubble extends StatelessWidget {
             bottomRight: Radius.circular(mine ? 4 : 20),
           ),
         ),
-        child: Text(
-          message.text,
-          style: TextStyle(
-            color: message.error ? AdminPalette.error : AdminPalette.ink,
-            height: 1.5,
-            fontSize: 15,
-          ),
-        ),
+        child: mine || message.display == null || message.error
+            ? Text(
+                message.text,
+                style: TextStyle(
+                  color: message.error ? AdminPalette.error : AdminPalette.ink,
+                  height: 1.5,
+                  fontSize: 15,
+                ),
+              )
+            : _AiDisplayView(display: message.display!, fallbackText: message.text, onAction: onAction),
       ),
     );
   }
+}
+
+class _AiDisplayView extends StatelessWidget {
+  const _AiDisplayView({required this.display, required this.fallbackText, this.onAction});
+  final _AiDisplay display;
+  final String fallbackText;
+  final ValueChanged<String>? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final body = display.text.isEmpty ? fallbackText : display.text;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+      if (display.title.isNotEmpty) ...[
+        Text(display.title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AdminPalette.ink)),
+        const SizedBox(height: 6),
+      ],
+      if (body.isNotEmpty)
+        Text(body, style: TextStyle(color: display.type == 'unsupported' ? AdminPalette.error : AdminPalette.ink, height: 1.5, fontSize: 15)),
+      if (display.items.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        ...display.items.map((item) => Padding(
+          padding: const EdgeInsets.only(bottom: 7),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            SizedBox(width: 92, child: Text(item.label, style: const TextStyle(color: AdminPalette.muted, fontSize: 12.5))),
+            const SizedBox(width: 8),
+            Expanded(child: Text(item.value == null ? '—' : '${item.value}', style: const TextStyle(color: AdminPalette.ink, fontSize: 13, fontWeight: FontWeight.w600))),
+          ]),
+        )),
+      ],
+      if (display.table != null) ...[
+        const SizedBox(height: 12),
+        _AiDataTable(table: display.table!),
+      ],
+      if (display.actions.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        Wrap(spacing: 8, runSpacing: 8, children: display.actions.map(_buildAction).toList()),
+      ],
+    ]);
+  }
+
+  Widget _buildAction(_AiDisplayAction action) {
+    final callback = onAction == null ? null : () => onAction!(action.value);
+    if (action.style == 'secondary' || action.id == 'cancel') {
+      return OutlinedButton(onPressed: callback, child: Text(action.label));
+    }
+    return FilledButton(
+      style: action.style == 'danger'
+          ? FilledButton.styleFrom(backgroundColor: AdminPalette.error)
+          : null,
+      onPressed: callback,
+      child: Text(action.label),
+    );
+  }
+}
+
+class _AiDataTable extends StatelessWidget {
+  const _AiDataTable({required this.table});
+  final _AiDisplayTable table;
+
+  @override
+  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: DecoratedBox(
+        decoration: BoxDecoration(border: Border.all(color: AdminPalette.line), borderRadius: BorderRadius.circular(8)),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Table(
+            defaultColumnWidth: const IntrinsicColumnWidth(),
+            border: const TableBorder(horizontalInside: BorderSide(color: AdminPalette.line), verticalInside: BorderSide(color: AdminPalette.line)),
+            children: [
+              TableRow(
+                decoration: const BoxDecoration(color: AdminPalette.canvas),
+                children: table.columns.map((value) => _AiTableCell(value: value, header: true)).toList(),
+              ),
+              ...table.rows.map((row) => TableRow(
+                children: List.generate(table.columns.length, (index) => _AiTableCell(value: row[index] == null ? '—' : '${row[index]}')),
+              )),
+            ],
+          ),
+        ),
+      ),
+    ),
+    if (table.truncated)
+      const Padding(
+        padding: EdgeInsets.only(top: 6),
+        child: Text('仅展示前20条', style: TextStyle(color: AdminPalette.muted, fontSize: 11.5)),
+      ),
+  ]);
+}
+
+class _AiTableCell extends StatelessWidget {
+  const _AiTableCell({required this.value, this.header = false});
+  final String value;
+  final bool header;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+    child: Text(
+      value,
+      maxLines: 3,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(fontSize: 12, color: AdminPalette.ink, fontWeight: header ? FontWeight.w700 : FontWeight.w400),
+    ),
+  );
 }
 
 class _AiThinking extends StatelessWidget {

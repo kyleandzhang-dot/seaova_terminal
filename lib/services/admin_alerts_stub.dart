@@ -85,6 +85,14 @@ Future<void> stopAdminAlertSound() async {
   } catch (_) {}
 }
 
+Future<void> setAdminAppBadge(int count) async {
+  try {
+    await _channel.invokeMethod<void>('setApplicationBadge', {
+      'count': count < 0 ? 0 : count,
+    });
+  } catch (_) {}
+}
+
 void showAdminSystemNotification({
   required String title,
   required String body,

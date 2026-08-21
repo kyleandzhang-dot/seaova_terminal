@@ -15,8 +15,7 @@ platform :ios do
   # 对应 workflow 里传进来的三个环境变量:
   #   APP_STORE_CONNECT_API_KEY_ID
   #   APP_STORE_CONNECT_API_ISSUER_ID
-  #   APP_STORE_CONNECT_API_KEY_CONTENT (base64 或原始 .p8 内容均可,这里按原始内容处理)
-    #   APP_STORE_CONNECT_API_KEY_CONTENT (要求是 base64 编码后的 .p8 内容)
+  #   APP_STORE_CONNECT_API_KEY_CONTENT (要求是 base64 编码后的 .p8 内容)
   lane :api_key do
     app_store_connect_api_key(
       key_id: ENV["APP_STORE_CONNECT_API_KEY_ID"],
@@ -55,13 +54,12 @@ platform :ios do
 
     match(
       type: "adhoc",
-      readonly: false, # 【临时】首次为 com.seaovat.app 生成证书,用完后改回 is_ci
+      readonly: true, # 证书/profile 已生成好,日常 CI 只读复用即可
       app_identifier: "com.seaovat.app",
       git_url: "https://github.com/kyleandzhang-dot/ios-certificates.git",
       git_basic_authorization: ENV["MATCH_GIT_BASIC_AUTHORIZATION"],
       keychain_name: Actions.lane_context[:CI_KEYCHAIN_NAME],
-      keychain_password: Actions.lane_context[:CI_KEYCHAIN_PASSWORD],
-      force: true # 【临时】强制重新生成 profile,让新增的 Push/Time-Sensitive capability 生效,验证通过后改回 false
+      keychain_password: Actions.lane_context[:CI_KEYCHAIN_PASSWORD]
     )
 
     # 【新增】强制把 Team / 签名方式 / Provisioning Profile 写入 Xcode 项目,
@@ -98,7 +96,7 @@ platform :ios do
 
     match(
       type: "appstore",
-      readonly: false, # 【临时】首次为 com.seaovat.app 生成证书,用完后改回 is_ci
+      readonly: true, # 证书/profile 已生成好,日常 CI 只读复用即可
       app_identifier: "com.seaovat.app",
       git_url: "https://github.com/kyleandzhang-dot/ios-certificates.git",
       git_basic_authorization: ENV["MATCH_GIT_BASIC_AUTHORIZATION"],

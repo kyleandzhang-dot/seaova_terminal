@@ -2,12 +2,15 @@ import Flutter
 import UIKit
 import UserNotifications
 import AudioToolbox
+import AVFoundation
+import Security
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
   private let notificationChannelName = "seaova/admin_notifications"
   private var notificationChannel: FlutterMethodChannel?
   private var pendingNotification: [String: Any]?
+  private var alertPlayer: AVAudioPlayer?
 
   override func application(
     _ application: UIApplication,
@@ -65,22 +68,25 @@ import AudioToolbox
       result(UserDefaults.standard.string(forKey: "seaova.apnsToken"))
 
     case "getApnsEnvironment":
-#if DEBUG
-      result("sandbox")
-#else
-      result("production")
-#endif
+      result(apnsEnvironment())
 
     case "getInitialNotification":
       result(pendingNotification)
       pendingNotification = nil
 
     case "playAlertSound":
-      AudioServicesPlaySystemSound(1007)
+      playBundledAlertSound()
       result(nil)
 
     case "stopAlertSound":
+      alertPlayer?.stop()
+      alertPlayer?.currentTime = 0
       result(nil)
+
+    case "setApplicationBadge":
+      let arguments = call.arguments as? [String: Any]
+      let number = arguments?["count"] as? NSNumber
+      setApplicationBadge(max(0, number?.intValue ?? 0), result: result)
 
     default:
       result(FlutterMethodNotImplemented)
@@ -115,8 +121,8 @@ import AudioToolbox
   ) {
     let payload = normalize(notification.request.content.userInfo)
     notificationChannel?.invokeMethod("notificationReceived", arguments: payload)
-    // 前台由Flutter展示强提醒弹窗，因此iOS只播放声音并更新角标，避免重复横幅。
-    completionHandler([.sound, .badge])
+    // 前台由 Flutter 弹窗和原生音频播放器发声；这里仅应用 APNs 角标，避免重复声音和横幅。
+    completionHandler([.badge])
   }
 
   override func userNotificationCenter(
@@ -134,11 +140,64 @@ import AudioToolbox
   }
 
   private func apnsEnvironment() -> String {
+    if let task = SecTaskCreateFromSelf(nil),
+       let environment = SecTaskCopyValueForEntitlement(
+         task,
+         "aps-environment" as CFString,
+         nil
+       ) as? String {
+      return environment == "production" ? "production" : "sandbox"
+    }
 #if DEBUG
     return "sandbox"
 #else
     return "production"
 #endif
+  }
+
+  private func setApplicationBadge(_ count: Int, result: @escaping FlutterResult) {
+    if #available(iOS 16.0, *) {
+      UNUserNotificationCenter.current().setBadgeCount(count) { error in
+        DispatchQueue.main.async {
+          if let error = error {
+            result(FlutterError(code: "badge_update", message: error.localizedDescription, details: nil))
+          } else {
+            result(nil)
+          }
+        }
+      }
+    } else {
+      UIApplication.shared.applicationIconBadgeNumber = count
+      result(nil)
+    }
+  }
+
+  private func playBundledAlertSound() {
+    let candidates = [
+      ("seaova_admin_alert", "caf"),
+      ("seaova_admin_alert", "wav"),
+      ("seaova_admin_alert", "aiff")
+    ]
+    var soundURL: URL?
+    for candidate in candidates {
+      if let url = Bundle.main.url(forResource: candidate.0, withExtension: candidate.1) {
+        soundURL = url
+        break
+      }
+    }
+    guard let url = soundURL else {
+      AudioServicesPlaySystemSound(1007)
+      return
+    }
+    do {
+      try AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default)
+      try AVAudioSession.sharedInstance().setActive(true)
+      alertPlayer = try AVAudioPlayer(contentsOf: url)
+      alertPlayer?.prepareToPlay()
+      alertPlayer?.play()
+    } catch {
+      AudioServicesPlaySystemSound(1007)
+    }
   }
 
   private func normalize(_ userInfo: [AnyHashable: Any]) -> [String: Any] {

@@ -62,6 +62,10 @@ Future<void> stopAdminAlertSound() async {
   if (_audio != null) _audio!.currentTime = 0;
 }
 
+Future<void> setAdminAppBadge(int count) async {
+  // 浏览器没有统一可靠的桌面图标角标 API；iOS/Android 原生端负责显示角标。
+}
+
 Future<String?> getAdminApnsToken() async => null;
 
 Future<String> getAdminApnsEnvironment() async => 'web';
