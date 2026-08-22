@@ -22,6 +22,9 @@ const _remoteApi = 'https://seafood-api.freedreamky.com';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 进入 App 即视为管理员已经看到通知，桌面角标立即清零。
+  // 业务待处理数量仍由后台数据单独展示，不与系统角标绑定。
+  await setAdminAppBadge(0);
   final prefs = await SharedPreferences.getInstance();
   runApp(SeaovaAdminApp(session: AdminSession(prefs)));
 }

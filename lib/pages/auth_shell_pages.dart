@@ -179,7 +179,6 @@ class _AdminShellState extends State<AdminShell>
   bool notificationSocketConnecting = false;
   int notificationReconnectSeconds = 1;
   int lastAdminEventId = 0;
-  int appBadgeCount = 0;
   final seenAdminEventIds = <int>{};
   final pendingAlerts = <_BusinessAlert>[];
 
@@ -188,6 +187,7 @@ class _AdminShellState extends State<AdminShell>
     super.initState();
     aiConversationId = 'app-${DateTime.now().microsecondsSinceEpoch}';
     WidgetsBinding.instance.addObserver(this);
+    setAdminAppBadge(0);
     input.addListener(() => setState(() => hasText = input.text.trim().isNotEmpty));
     _loadAiSessionPolicy();
     _loadSummary();
@@ -317,6 +317,7 @@ class _AdminShellState extends State<AdminShell>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      setAdminAppBadge(0);
       _expireAiSessionIfNeeded();
       notificationReconnectTimer?.cancel();
       _resetNotificationSocket();
@@ -342,7 +343,18 @@ class _AdminShellState extends State<AdminShell>
   Future<void> _initializeAdminNotifications() async {
     lastAdminEventId =
         widget.session.prefs.getInt('admin_last_event_id') ?? 0;
-    final enabled = await restoreAdminAlerts();
+    var enabled = await restoreAdminAlerts();
+    final permissionRequested = widget.session.prefs.getBool(
+          'admin_notification_permission_requested',
+        ) ??
+        false;
+    if (!enabled && !permissionRequested) {
+      await widget.session.prefs.setBool(
+        'admin_notification_permission_requested',
+        true,
+      );
+      enabled = await enableAdminAlerts();
+    }
     if (!mounted) return;
     setState(() => alertsEnabled = enabled);
     if (enabled) {
@@ -377,12 +389,13 @@ class _AdminShellState extends State<AdminShell>
       case 'notificationReceived':
         final eventId = _eventId(payload);
         if (eventId == null || !seenAdminEventIds.contains(eventId)) {
-          await _applyBadgeCount(_badgeFromPayload(payload));
+          await _clearAppBadge();
         }
         await _handleAdminEvent(payload);
         return;
       case 'notificationOpened':
-        // 点击通知后由 ack 接口返回最新 pending_count，避免旧 APNs 角标覆盖新值。
+        // 只清桌面角标；业务待处理事项仍保留在控制台中。
+        await _clearAppBadge();
         await _handleAdminEvent(payload, openDirectly: true);
         return;
       case 'apnsError':
@@ -422,7 +435,7 @@ class _AdminShellState extends State<AdminShell>
         '/api/admin/notifications/events?after_id=$lastAdminEventId&pending_only=true&limit=500',
       );
       if (data is! Map) return;
-      await _applyBadgeCount(data['pending_count']);
+      await _clearAppBadge();
       final items = data['items'];
       if (items is! List) return;
       for (final item in items.whereType<Map>()) {
@@ -502,7 +515,7 @@ class _AdminShellState extends State<AdminShell>
         final normalized = Map<String, dynamic>.from(event);
         final eventId = _eventId(normalized);
         if (eventId == null || !seenAdminEventIds.contains(eventId)) {
-          await _applyBadgeCount(decoded['pending_count']);
+          await _clearAppBadge();
         }
         await _handleAdminEvent(normalized);
       }
@@ -531,19 +544,7 @@ class _AdminShellState extends State<AdminShell>
     return raw is Map ? Map<String, dynamic>.from(raw) : event;
   }
 
-  dynamic _badgeFromPayload(Map<String, dynamic> payload) {
-    final direct = payload['badge'];
-    if (direct != null) return direct;
-    final aps = payload['aps'];
-    return aps is Map ? aps['badge'] : null;
-  }
-
-  Future<void> _applyBadgeCount(dynamic raw) async {
-    final parsed = raw is int ? raw : int.tryParse('${raw ?? ''}');
-    if (parsed == null) return;
-    appBadgeCount = parsed.clamp(0, 999) as int;
-    await setAdminAppBadge(appBadgeCount);
-  }
+  Future<void> _clearAppBadge() => setAdminAppBadge(0);
 
   String _eventText(
     Map<String, dynamic> event,
@@ -623,7 +624,7 @@ class _AdminShellState extends State<AdminShell>
         'POST',
         '/api/admin/notifications/events/$eventId/ack',
       );
-      if (data is Map) await _applyBadgeCount(data['pending_count']);
+      if (data is Map) await _clearAppBadge();
     } catch (_) {}
   }
 
@@ -1084,7 +1085,7 @@ class _ConsoleSummary extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Icon(actionNeeded > 0 ? Icons.priority_high_rounded : Icons.task_alt_rounded, size: 15, color: actionNeeded > 0 ? Colors.white : AdminPalette.muted),
+                Icon(actionNeeded > 0 ? Icons.receipt_long_outlined : Icons.task_alt_rounded, size: 15, color: actionNeeded > 0 ? Colors.white : AdminPalette.muted),
                 const SizedBox(width: 6),
                 Text('待处理订单', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: actionNeeded > 0 ? Colors.white : AdminPalette.ink)),
                 const SizedBox(width: 6),

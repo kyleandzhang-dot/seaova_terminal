@@ -100,6 +100,7 @@ class OrderCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final items = listMap(order['items']);
     final first = items.firstOrNull ?? {};
+    final postal = '${order['postal'] ?? ''}'.trim();
     return Material(
       color: AdminPalette.surface,
       borderRadius: BorderRadius.circular(10),
@@ -162,15 +163,16 @@ class OrderCard extends StatelessWidget {
                 child: Divider(height: 1, color: AdminPalette.lineSoft),
               ),
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Icon(Icons.location_on_outlined, size: 14, color: AdminPalette.subtle),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      '${order['receiver'] ?? '未填写'}  ·  ${order['address'] ?? '-'}',
-                      maxLines: 1,
+                      '${order['receiver'] ?? '未填写'}  ·  邮编 ${postal.isEmpty ? '—' : postal}\n${order['address'] ?? '-'}',
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, color: AdminPalette.muted),
+                      style: const TextStyle(fontSize: 12, color: AdminPalette.muted, height: 1.45),
                     ),
                   ),
                   const SizedBox(width: 12),

@@ -323,6 +323,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
   Widget build(BuildContext context) {
     final o = widget.order;
     final items = listMap(o['items']);
+    final postal = '${o['postal'] ?? ''}'.trim();
     
     return Scaffold(
       resizeToAvoidBottomInset: false,
@@ -430,6 +431,8 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
             Text('${o['receiver'] ?? '未填写姓名'} · +65 ${o['phone'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
             const SizedBox(height: 8),
             Text('${o['address'] ?? '-'}', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 14, height: 1.5)),
+            const SizedBox(height: 6),
+            Text('邮编：${postal.isEmpty ? '—' : postal}', style: const TextStyle(color: AdminPalette.muted, fontSize: 13)),
             if ('${o['delivery_note'] ?? ''}'.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text('备注：${o['delivery_note']}', style: const TextStyle(fontSize: 13))),
           ]))),
           const SizedBox(height: 24),
@@ -442,7 +445,18 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
               Padding(padding: const EdgeInsets.all(8), child: Row(children: [
                 ProductThumb(session: widget.session, url: '${item['product_img'] ?? ''}', size: 56),
                 const SizedBox(width: 14),
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${item['product_name'] ?? '-'}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)), const SizedBox(height: 6), Text('${money(item['price'])} × ${item['quantity'] ?? 0}', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12.5))])),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${item['product_name'] ?? '-'}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                  const SizedBox(height: 6),
+                  Text('${money(item['price'])} × ${item['quantity'] ?? 0}', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12.5)),
+                  const SizedBox(height: 6),
+                  Text('${item['pickup_site_is_snapshot'] == false ? '来源站点（当前配置）' : '来源站点'}：${item['pickup_site_name'] ?? '未分配'}', style: const TextStyle(color: AdminPalette.primary, fontSize: 12, fontWeight: FontWeight.w600)),
+                  if ('${item['pickup_site_address'] ?? ''}'.trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text('${item['pickup_site_address']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AdminPalette.muted, fontSize: 11.5, height: 1.35)),
+                    ),
+                ])),
                 Text(money(number(item['price']) * number(item['quantity'])), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
               ])),
               if (i < items.length - 1) const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Divider()),
